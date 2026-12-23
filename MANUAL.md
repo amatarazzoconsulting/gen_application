@@ -1823,4 +1823,920 @@ These are real defects in the seven implemented components. They are listed rath
 6. **L-14 … L-19** — fill stubs as features are needed.
 
 ---
+# MANUAL.md — Volume II-B
+
+## Binary Streams and the cppux Browser
+
+*Continues from Volume II-A (§11–§20). Section numbering is continuous.*
+
+---
+
+## 21. Why Not a Browser
+
+### 21.1 The problem you don't have
+
+A browser solves a specific problem: rendering *untrusted, arbitrary, document-shaped content* authored by someone else. To do that it parses HTML, builds a DOM, runs a JavaScript VM, cascades CSS, lays out boxes, and composites layers.
+
+Your content is none of those things. It is a widget tree you generated, from data you own, for a user on your own machine. Every stage of the browser pipeline is overhead you pay for a capability you do not use.
+
+The correct product is a **cppux stream renderer**: connect, decode frames, build widgets, render, encode events back. That is roughly five components instead of fifty.
+
+### 21.2 The four options
+
+**Option A — Full browser (CEF or Firefox).** *[Not recommended]*
+
+```
+HTML/CSS/JS → parser → DOM → layout → paint → composite
+                 ↓
+            JavaScript VM
+                 ↓
+         cppux bridge via JS API
+```
+
+200 MB+ of dependency (CEF) or an extension-plus-native-messaging stack (Firefox). You author HTML to describe widgets you already have a native representation for. The JS bridge adds latency on every event. The security surface is a full browser engine. Cross-platform builds are a project in themselves.
+
+**Option B — Lightweight webview.** *[Viable, limited]*
+
+WebKitGTK on Linux, WebView2 on Windows, WKWebView on macOS. Ten to fifty times smaller than CEF and platform-native. But you are still writing HTML to describe cppux widgets, still crossing a JS bridge, and still cannot stream binary efficiently.
+
+**Option C — cppux native binary renderer.** *[Recommended]*
+
+```
+binary frame → frame decoder → widget tree → cppux render
+                                   ↓
+                             event encoder → binary frame
+```
+
+A TCP/TLS connection, a 24-byte header decoder, a widget-tree deserializer, a cppux render loop, and an event encoder. No HTML, no CSS, no JavaScript, no DOM, no layout engine.
+
+**Option D — Hybrid.** *[When you genuinely need web content]*
+
+A cppux window hosting one lightweight webview panel for the 10% that must be HTML, alongside cppux stream panels for the rest.
+
+```
+┌─────────────────────────────────────┐
+│ cppux Window                        │
+│  ┌─────────────┐ ┌───────────────┐  │
+│  │ Webview     │ │ cppux Stream  │  │
+│  │ (HTML)      │ │ Panel         │  │
+│  └─────────────┘ └───────────────┘  │
+│  ┌───────────────────────────────┐  │
+│  │ cppux Stream Panel            │  │
+│  └───────────────────────────────┘  │
+└─────────────────────────────────────┘
+```
+
+### 21.3 Cost comparison
+
+| Aspect | Full browser (CEF) | cppux binary renderer |
+|---|---|---|
+| Dependency size | 200 MB+ | ~5 MB |
+| Build complexity | very high | low |
+| Content format | HTML/CSS/JS | binary widget tree |
+| Parsing overhead | high | none |
+| JavaScript VM | required | not needed |
+| Layout engine | required | cppux built-in |
+| Security surface | large (browser engine) | small (socket + decoder) |
+| Binary streaming | awkward | native |
+| Event path | JS bridge | direct |
+| Cross-platform | complex | cppux handles it |
+
+### 21.4 Status
+
+| Piece | Status |
+|---|---|
+| Frame protocol header + enums | **[I]** emitted by `gen_webserver.py` |
+| Connection / listener / server classes | **[D]** declarations only — **no `.cpp` is emitted** |
+| Encrypted stream (gcgen bridge) | **[D]** |
+| Widget-tree wire format | **[D]** |
+| Native renderer (`BrowserWindow`) | **[D]** |
+| Desktop widget | **[P]** `.cpp` emitted, but constructs an invalid socket (§30) |
+| CEF browser | **[P]** compiles-shaped, scheme handler is a stub |
+| Firefox extension | **[P]** MV2, needs migration |
+| Embedded browser | **[P]** stub |
+
+---
+
+## 22. The CPPUX Binary Frame Protocol
+
+### 22.1 Header layout **[I]**
+
+Every frame is a 24-byte header followed by payload.
+
+| Offset | Size | Field | Type |
+|---|---|---|---|
+| 0 | 4 | magic | `uint32` = `0x43505558` |
+| 4 | 2 | version | `uint16` |
+| 6 | 1 | type | `FrameType` |
+| 7 | 1 | compression | `CompressionType` |
+| 8 | 4 | frame_size | `uint32` — payload bytes after the header |
+| 12 | 4 | stream_id | `uint32` |
+| 16 | 4 | sequence | `uint32` |
+| 20 | 4 | checksum | `uint32` — CRC32 of payload |
+| 24 | … | payload | bytes |
+
+```cpp
+constexpr uint32_t CPPUX_MAGIC     = 0x43505558;  // "CPUX"
+constexpr uint16_t CPPUX_VERSION_1 = 1;
+constexpr uint16_t CPPUX_VERSION_2 = 2;
+constexpr uint32_t HEADER_SIZE     = 24;
+```
+
+`MAX_FRAME_SIZE` is emitted per-listener from `listeners[].max_frame_size` (default `16MiB`, normalized by `parse_size`). `FrameHeader::valid()` checks magic and `frame_size <= MAX_FRAME_SIZE`.
+
+Serialization is **field-by-field `memcpy` at fixed offsets**, not struct casting:
+
+```cpp
+void serialize(uint8_t* buf) const {
+    memcpy(buf,      &magic,       4);
+    memcpy(buf + 4,  &version,     2);
+    memcpy(buf + 6,  &type,        1);
+    memcpy(buf + 7,  &compression, 1);
+    memcpy(buf + 8,  &frame_size,  4);
+    memcpy(buf + 12, &stream_id,   4);
+    memcpy(buf + 16, &sequence,    4);
+    memcpy(buf + 20, &checksum,    4);
+}
+```
+
+This correctly avoids struct padding. It does **not** handle byte order — see §22.7.
+
+### 22.2 Frame type registry — **reconciliation required**
+
+> **This is the most important finding in this volume.** Two incompatible enumerations were produced during design. They cannot both be used. Pick one before writing any code.
+
+**Registry A — emitted by `gen_webserver.py`** into `<name>_binary_stream.hpp`:
+
+| Name | Value |
+|---|---|
+| `HANDSHAKE` | `0x01` |
+| `HANDSHAKE_ACK` | `0x02` |
+| `DATA` | `0x10` |
+| `DATA_ACK` | `0x11` |
+| `STREAM_START` | `0x20` |
+| `STREAM_DATA` | `0x21` |
+| `STREAM_END` | `0x22` |
+| `EVENT` | `0x30` |
+| `EVENT_ACK` | `0x31` |
+| `RENDER_COMMAND` | `0x40` |
+| `RENDER_DATA` | `0x41` |
+| `RENDER_ACK` | `0x42` |
+| `PING` | `0xF0` |
+| `PONG` | `0xF1` |
+| `ERROR` | `0xFF` |
+
+**Registry B — from the native-browser design discussion:**
+
+| Name | Value | Collides with A |
+|---|---|---|
+| `HANDSHAKE` | `0x01` | — |
+| `HANDSHAKE_ACK` | `0x02` | — |
+| `WIDGET_TREE` | `0x10` | **`DATA`** |
+| `WIDGET_UPDATE` | `0x11` | **`DATA_ACK`** |
+| `WIDGET_REMOVE` | `0x12` | — |
+| `EVENT` | `0x20` | **`STREAM_START`** |
+| `EVENT_ACK` | `0x21` | **`STREAM_DATA`** |
+| `STYLE_UPDATE` | `0x30` | **`EVENT`** |
+| `NAVIGATE` | `0x40` | **`RENDER_COMMAND`** |
+| `PING` | `0xF0` | — |
+| `PONG` | `0xF1` | — |
+
+Five collisions. Registry B's values are unusable as written.
+
+**Recommended reconciliation.** Keep Registry A unchanged — it is what the generator emits, and changing it is a breaking wire change. Add the widget operations into the free `0x43`–`0x4F` range, which is already the render block:
+
+| Name | Value | Direction | Payload |
+|---|---|---|---|
+| `WIDGET_TREE` | `0x43` | S→C | full widget tree (§23) |
+| `WIDGET_UPDATE` | `0x44` | S→C | `uint32 id` + partial record |
+| `WIDGET_REMOVE` | `0x45` | S→C | `uint32 id` |
+| `STYLE_UPDATE` | `0x46` | S→C | style table |
+| `NAVIGATE` | `0x47` | S→C | length-prefixed path string |
+
+`EVENT` stays `0x30`. `RENDER_DATA` (`0x41`) remains available for opaque render payloads that are not widget trees — a chart bitmap, for example.
+
+Add these to the emitted enum and bump `CPPUX_VERSION_2` → `3` only if you also change existing semantics; adding new codes is backward-compatible and needs no bump.
+
+### 22.3 Compression **[I]**
+
+```cpp
+enum class CompressionType : uint8_t {
+    NONE = 0x00, GZIP = 0x01, ZSTD = 0x02, LZ4 = 0x03,
+};
+```
+
+Negotiated during handshake: the client offers a bitmask, the server selects one. `zstd` is the default in generated listeners and is the right choice for widget trees — they are highly repetitive and compress well.
+
+> **Defect.** The main server header emits `enum class Compression` while the binary-stream header emits `enum class CompressionType`, both in `namespace <name>`. Two enums for one concept. Unify on `CompressionType` and alias or remove the other. See §30.
+
+### 22.4 Stream direction **[I]**
+
+```cpp
+enum class StreamDirection : uint8_t {
+    CLIENT_TO_SERVER = 0x01,
+    SERVER_TO_CLIENT = 0x02,
+    BIDIRECTIONAL    = 0x03,
+};
+```
+
+Declared per binary route. A `server_to_client` route that receives client data other than events and acks is a protocol violation; enforce it in the dispatcher.
+
+### 22.5 Handshake payloads **[D]**
+
+```cpp
+struct HandshakePayload {          // client → server, 24 bytes
+    uint16_t client_version;
+    uint8_t  capabilities;
+    uint8_t  auth_mode;
+    uint32_t max_frame_size;
+    uint8_t  compression_supported;   // bitmask of CompressionType
+    uint8_t  reserved[15];
+};
+
+struct HandshakeAckPayload {       // server → client, 24 bytes
+    uint16_t server_version;
+    uint8_t  selected_compression;
+    uint8_t  auth_result;
+    uint32_t session_id;
+    uint8_t  reserved[16];
+};
+```
+
+Both happen to be 24 bytes with 4-byte alignment, but **do not rely on that**. Add `static_assert(sizeof(HandshakePayload) == 24)` and serialize field-by-field exactly as the header does.
+
+**Sequence.** Client connects → sends `HANDSHAKE` with the stream path as an additional length-prefixed string (or in `reserved`) → server replies `HANDSHAKE_ACK` with `session_id` → client may send `EVENT` and receive `WIDGET_TREE`.
+
+`auth_mode` maps to `listeners[].handshake.mode`: `none` (0), `server` (1), `mutual` (2). `rounds` and `timeout` are declared in YAML but have no wire representation yet — allocate them in `reserved` when implementing.
+
+### 22.6 Sequence, checksum, limits
+
+**`sequence`** is a per-connection monotonic counter (`next_sequence_`). Use it to detect loss and reordering. `security.binary_stream.verify_sequence: true` is the YAML switch that asks the server to enforce it.
+
+**`checksum`** is CRC32 of the payload *after* compression. Verify before decompressing; a corrupt compressed payload can otherwise expand into garbage or crash the decoder.
+
+**`frame_size`** MUST be validated against `MAX_FRAME_SIZE` **before allocating**. `FrameHeader::valid()` does this; call it before `payload.resize(frame_size)`. Skipping that check is a trivial remote memory-exhaustion vector.
+
+### 22.7 Endianness and alignment rules
+
+The emitted `serialize`/`deserialize` use host byte order. On x86-64 and ARM64 (little-endian) this interoperates; a big-endian peer would not.
+
+**Rule:** the protocol is **little-endian**. Make it explicit rather than incidental:
+
+```cpp
+static inline void put_u32(uint8_t* p, uint32_t v) {
+    p[0] = uint8_t(v);       p[1] = uint8_t(v >> 8);
+    p[2] = uint8_t(v >> 16); p[3] = uint8_t(v >> 24);
+}
+static inline uint32_t get_u32(const uint8_t* p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8)
+         | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+```
+
+Replace every `memcpy` of a multi-byte scalar with these. Never `reinterpret_cast` a buffer to a struct.
+
+---
+
+## 23. The Widget Tree Wire Format **[D]**
+
+### 23.1 Payload structure
+
+A `WIDGET_TREE` payload is four sections in order:
+
+```
+uint32  widget_count
+uint32  string_count
+uint32  style_count
+        ── widget_count × WidgetRecord ──
+        ── string table ──
+        ── style_count × StyleRecord ──
+uint32  data_table_size
+        ── data_table_size bytes ──
+```
+
+Widgets are a **flat array with parent references**, not a nested encoding. This makes partial updates trivial (`WIDGET_UPDATE` carries one record) and avoids recursion depth limits on hostile input.
+
+### 23.2 `WidgetRecord`
+
+| Field | Type | Bytes |
+|---|---|---|
+| `id` | uint32 | 4 |
+| `parent_id` | uint32 | 4 |
+| `widget_type` | uint8 | 1 |
+| `flags` | uint8 | 1 |
+| `x` | uint16 | 2 |
+| `y` | uint16 | 2 |
+| `width` | uint16 | 2 |
+| `height` | uint16 | 2 |
+| `style_id` | uint32 | 4 |
+| `text_offset` | uint32 | 4 |
+| `text_length` | uint32 | 4 |
+| `data_offset` | uint32 | 4 |
+| `data_length` | uint32 | 4 |
+
+**Wire size: 38 bytes.** In-memory `sizeof` pads to 40. This is exactly why you serialize field-by-field. A `memcpy(&record, ptr, sizeof(record))` reads two bytes too many per widget and desynchronizes the entire stream after the first record.
+
+`parent_id == 0` means root. `text_offset`/`data_offset` are byte offsets into the string and data tables.
+
+### 23.3 `WidgetType` registry
+
+| Name | Value | | Name | Value |
+|---|---|---|---|---|
+| `CONTAINER` | `0x01` | | `CANVAS` | `0x0D` |
+| `LABEL` | `0x02` | | `CHART` | `0x0E` |
+| `BUTTON` | `0x03` | | `PROGRESS` | `0x0F` |
+| `TEXT_INPUT` | `0x04` | | `SLIDER` | `0x10` |
+| `TEXT_AREA` | `0x05` | | `SPINNER` | `0x11` |
+| `CHECKBOX` | `0x06` | | `TAB` | `0x12` |
+| `RADIO` | `0x07` | | `MENU` | `0x13` |
+| `DROPDOWN` | `0x08` | | `TOOLBAR` | `0x14` |
+| `LIST` | `0x09` | | `STATUSBAR` | `0x15` |
+| `TABLE` | `0x0A` | | `SCROLL` | `0x16` |
+| `TREE` | `0x0B` | | `SPLIT` | `0x17` |
+| `IMAGE` | `0x0C` | | | |
+
+These map onto the cppux widget catalog (§19). Unknown types MUST be skipped with a warning, not fatal — that is what lets an older client talk to a newer server.
+
+### 23.4 `StyleRecord`
+
+| Field | Type | Bytes |
+|---|---|---|
+| `id` | uint32 | 4 |
+| `background_color` | uint32 (RGBA) | 4 |
+| `foreground_color` | uint32 | 4 |
+| `border_color` | uint32 | 4 |
+| `border_width` | uint8 | 1 |
+| `border_radius` | uint8 | 1 |
+| `font_size` | uint8 | 1 |
+| `font_weight` | uint8 | 1 |
+| `padding[4]` | uint8 × 4 (T,R,B,L) | 4 |
+| `margin[4]` | uint8 × 4 | 4 |
+
+**Wire size: 32 bytes**, naturally aligned. Styles are deduplicated by `id` and referenced from widgets — a thousand labels share one style record.
+
+### 23.5 String and data tables
+
+**String table:** `string_count` entries, each `uint32 length` followed by that many UTF-8 bytes. No NUL terminator on the wire.
+
+**Data table:** a single `uint32 size` followed by opaque bytes. Widgets slice it with `data_offset`/`data_length`. Use it for chart series, image bytes, table row payloads — anything type-specific.
+
+The serializer in the design collects strings in visit order and uses the *index* as `text_offset`, which is wrong: offsets must be **byte** offsets. Fix in the collector:
+
+```cpp
+rec.text_offset = string_bytes_so_far;   // not strings.size()
+strings.push_back(node->text);
+rec.text_length = node->text.size();
+string_bytes_so_far += node->text.size();
+```
+
+### 23.6 Serializer / deserializer contract
+
+**Server side** — `WidgetTreeSerializer::serialize(root)` walks the tree breadth-first, assigns `parent_id` from the visit, deduplicates styles, and appends strings and data.
+
+**Client side** — `WidgetTreeDeserializer::deserialize(payload)` MUST:
+
+1. Bounds-check every read against the payload end.
+2. Reject `widget_count`, `string_count`, `style_count`, `data_table_size` that exceed the remaining bytes.
+3. Reject any `text_offset + text_length` or `data_offset + data_length` past the table end.
+4. Reject cycles: a widget whose `parent_id` chain does not reach 0 within `widget_count` steps.
+5. Skip unknown `widget_type` values with a warning.
+
+Steps 1–4 are the difference between a renderer and a remote-crash service. The design's `parse_widget(const uint8_t*& ptr, const uint8_t* end, ...)` signature carries `end` — use it on every read.
+
+---
+
+## 24. The Event Wire Format **[D]**
+
+### 24.1 `EventType` registry
+
+| Name | Value | Direction |
+|---|---|---|
+| `MOUSE_DOWN` | `0x01` | C→S |
+| `MOUSE_UP` | `0x02` | C→S |
+| `MOUSE_MOVE` | `0x03` | C→S |
+| `MOUSE_WHEEL` | `0x04` | C→S |
+| `KEY_DOWN` | `0x10` | C→S |
+| `KEY_UP` | `0x11` | C→S |
+| `KEY_CHAR` | `0x12` | C→S |
+| `WIDGET_CLICK` | `0x20` | C→S |
+| `WIDGET_CHANGE` | `0x21` | C→S |
+| `WIDGET_SUBMIT` | `0x22` | C→S |
+| `WIDGET_FOCUS` | `0x23` | C→S |
+| `NAVIGATE` | `0x30` | C→S |
+| `RESIZE` | `0x40` | C→S |
+| `CLOSE` | `0xFF` | C→S |
+
+Note these are a **payload** enum inside an `EVENT` (`0x30`) frame — they are not frame types. Do not confuse the two namespaces.
+
+### 24.2 `EventRecord`
+
+```cpp
+struct EventRecord {
+    EventType type;
+    uint32_t  widget_id;
+    uint32_t  timestamp;
+    union {
+        struct { int x, y; int button; }              mouse;
+        struct { uint32_t keycode, charcode; }        key;
+        struct { int width, height; }                 resize;
+        struct { uint8_t data[16]; }                  generic;
+    };
+};
+```
+
+### 24.3 The serialization gap
+
+`EventRecord` has an anonymous union and no defined wire layout. **Do not send it with `memcpy`.** Define an explicit encoding: a 1-byte type, 4-byte widget id, 4-byte timestamp, then a type-specific body of fixed size:
+
+| Type | Body |
+|---|---|
+| mouse events | `int32 x`, `int32 y`, `uint8 button`, 3 bytes pad → 12 |
+| key events | `uint32 keycode`, `uint32 charcode` → 8 |
+| `RESIZE` | `uint32 width`, `uint32 height` → 8 |
+| widget events | `uint32 payload_len` + bytes (variable) |
+| `NAVIGATE` | `uint32 path_len` + UTF-8 |
+| `CLOSE` | empty |
+
+Fixed-size bodies keep the decoder simple; variable bodies are length-prefixed and bounds-checked.
+
+---
+
+## 25. Server-Side Classes
+
+### 25.1 `BinaryStreamConnection` **[D]**
+
+```cpp
+class BinaryStreamConnection {
+public:
+    using FrameCallback = std::function<void(const FrameHeader&,
+                                             const std::vector<uint8_t>&)>;
+    BinaryStreamConnection(int socket_fd, const std::string& client_ip);
+    ~BinaryStreamConnection();
+
+    bool perform_handshake();
+    bool send_frame(FrameType, const std::vector<uint8_t>& payload, uint32_t stream_id = 0);
+    bool receive_frame(FrameHeader&, std::vector<uint8_t>& payload);
+
+    void set_frame_callback(FrameCallback);
+    void close();
+    bool is_open() const;
+    uint32_t session_id() const;
+    std::string client_ip() const;
+
+private:
+    int fd_;
+    std::string client_ip_;
+    std::atomic<bool> open_;
+    std::atomic<uint32_t> next_sequence_;
+    uint32_t session_id_;
+    CompressionType compression_;
+    FrameCallback callback_;
+    std::mutex write_mutex_;
+
+    bool read_exact(void*, size_t);
+    bool write_exact(const void*, size_t);
+    std::vector<uint8_t> compress(const std::vector<uint8_t>&);
+    std::vector<uint8_t> decompress(const std::vector<uint8_t>&);
+    uint32_t crc32(const std::vector<uint8_t>&);
+};
+```
+
+**Implementation notes.** `read_exact` must loop on partial reads and treat `EINTR` as retry, `0` as clean close. `write_exact` likewise; guard it with `write_mutex_` so concurrent `send_frame` calls do not interleave headers and payloads. `receive_frame` order is: read 24 bytes → `deserialize` → `valid()` → allocate → read payload → verify CRC → decompress.
+
+### 25.2 `BinaryStreamListener` **[D]**
+
+```cpp
+BinaryStreamListener(const std::string& bind_addr, uint16_t port,
+                     CompressionType, uint32_t max_frame_size);
+bool start();
+void stop();
+void set_connection_handler(std::function<void(std::shared_ptr<BinaryStreamConnection>)>);
+```
+
+`accept_loop()` runs on `accept_thread_`, constructs a connection per accepted socket, and invokes the handler. Set `SO_REUSEADDR`, honour `max_connections` from `security.binary_stream`, and make `stop()` close `listen_fd_` **before** joining the thread so `accept()` unblocks.
+
+### 25.3 `BinaryStreamServer` **[D]**
+
+```cpp
+void add_listener(const std::string& bind_addr, uint16_t port,
+                  CompressionType, uint32_t max_frame_size,
+                  bool encrypted = false,
+                  const std::string& cipher_component = "",
+                  const std::string& key_env = "");
+bool start();
+void stop();
+void broadcast(uint32_t stream_id, const std::vector<uint8_t>& data);
+void send_to(uint32_t session_id, FrameType, const std::vector<uint8_t>& payload);
+```
+
+Holds listeners, live connections (guarded by `conn_mutex_`), and encrypted-stream wrappers. `broadcast` is the fan-out used by dashboards; prune closed connections during iteration rather than leaking them.
+
+### 25.4 `EncryptedBinaryStream` — gcgen integration **[D]**
+
+```cpp
+EncryptedBinaryStream(const std::string& cipher_component_path,
+                      const std::string& key_env);
+bool initialize();
+std::vector<uint8_t> encrypt(const std::vector<uint8_t>&);
+std::vector<uint8_t> decrypt(const std::vector<uint8_t>&);
+bool handshake(BinaryStreamConnection&);
+bool is_ready() const;
+```
+
+**Three integration facts that matter:**
+
+1. **Symbol prefix.** `gcgen` exports `<abi.prefix>_cipher_create`, `<prefix>_set_password`, `<prefix>_encrypt`, `<prefix>_decrypt`. The design's function-pointer typedefs use unprefixed names. Resolve symbols with the component's actual `abi.prefix`, read from its generated `component.json`.
+
+2. **Sealed blobs need the generated loader.** A `.gcs` is opened only with the key from `outputs.sealed.key_env`, and the tailored loader memory-loads it (memfd on Linux). Prefer including `<name>_loader.hpp` over `dlopen`-ing a `.gcs` directly.
+
+3. **Two-call size query.** The cipher ABI uses `out=NULL, cap=0` to learn the required size, then a second call to fill. Both `encrypt` and `decrypt` must implement that pattern:
+
+```cpp
+size_t need = 0;
+int rc = encrypt_fn_(h, in.data(), in.size(), nullptr, 0, &need);
+if (rc != 0 && rc != 1) throw /* GC_TOO_SMALL == 1 */;
+std::vector<uint8_t> out(need);
+size_t got = 0;
+rc = encrypt_fn_(h, in.data(), in.size(), out.data(), out.size(), &got);
+out.resize(got);
+```
+
+**Only `chacha_aead` is authenticated.** A pipeline without it is reversible data processing, not encryption. Verify the cipher definition's pipeline ends in `chacha_aead` before trusting the channel.
+
+### 25.5 Binary routes **[I]**
+
+```yaml
+binary_routes:
+  - path: /ux/dashboard
+    handler: dashboard_stream
+    stream_type: render          # render | events | data
+    direction: server_to_client
+    compression: zstd
+    backends: [metrics_db]
+```
+
+`gen_application` emits three fixed routes: `/ux/app_state`, `/ux/presentation`, `/ux/events`. `gen_webserver` emits whatever you declare. The dispatcher matches on the path carried in the handshake and routes subsequent frames to the handler.
+
+---
+
+## 26. Client-Side: The Native Renderer **[D]**
+
+### 26.1 Architecture
+
+```
+┌──────────────────────────────────────────────────────────┐
+│                  cppux_binary_browser                     │
+│  ┌────────────┐  ┌────────────┐  ┌──────────────────┐   │
+│  │ Connection │─▶│ Frame      │─▶│ Widget Tree      │   │
+│  │ Manager    │  │ Decoder    │  │ Deserializer     │   │
+│  └────────────┘  └────────────┘  └────────┬─────────┘   │
+│         │                                  ▼             │
+│         │                        ┌──────────────────┐    │
+│         │                        │ cppux Render Loop│    │
+│         │                        └────────┬─────────┘    │
+│         │                                  ▼             │
+│  ┌────────────┐  ┌────────────┐  ┌──────────────────┐   │
+│  │ Event      │◀─│ Widget     │◀─│ User Input       │   │
+│  │ Encoder    │  │ Event Router│  │ (mouse, keys)   │   │
+│  └─────┬──────┘  └────────────┘  └──────────────────┘   │
+│        ▼                                                  │
+│  ┌────────────┐                                          │
+│  │ Stream     │──▶ server :9090                          │
+│  │ Writer     │                                          │
+│  └────────────┘                                          │
+└──────────────────────────────────────────────────────────┘
+```
+
+### 26.2 `StreamConnection`
+
+```cpp
+StreamConnection(const std::string& host, uint16_t port);
+bool connect();
+void disconnect();
+bool is_connected() const;
+bool send_frame(uint8_t type, const std::vector<uint8_t>& payload);
+bool receive_frame(uint8_t& type, std::vector<uint8_t>& payload);
+void set_receive_callback(std::function<void(uint8_t, const std::vector<uint8_t>&)>);
+```
+
+Unlike the server-side class, this one **owns** socket creation: `socket()`, `inet_pton()`, `connect()`. This is the fix for the desktop-widget defect in §30 — the widget currently passes `-1`.
+
+`receive_loop()` runs on `receive_thread_` and invokes the callback. Marshal to the UI thread before touching widgets; cppux is not thread-safe by assumption.
+
+### 26.3 `WidgetTreeDeserializer`
+
+```cpp
+std::shared_ptr<WidgetNode> deserialize(const std::vector<uint8_t>& data);
+```
+
+`WidgetNode` is the in-memory form:
+
+```cpp
+struct WidgetNode {
+    uint32_t id;
+    WidgetType type;
+    std::string text;
+    std::vector<uint8_t> data;
+    StyleRecord style;
+    int x, y, width, height;
+    std::vector<std::shared_ptr<WidgetNode>> children;
+    WidgetNode* parent = nullptr;
+    void* cppux_handle = nullptr;
+};
+```
+
+Build it in two passes: index all records by `id`, then link children to parents. Enforce the five checks in §23.6.
+
+### 26.4 `WidgetTreeRenderer`
+
+```cpp
+WidgetTreeRenderer(cppux::Window* window);
+void render(std::shared_ptr<WidgetNode> root);
+void update(std::shared_ptr<WidgetNode> node);
+void remove(uint32_t widget_id);
+void clear();
+void set_event_handler(std::function<void(const EventRecord&)>);
+```
+
+Maintains `std::map<uint32_t, void*> widget_handles_`. `render` diffs against the existing map: create new ids, update changed ones, destroy missing ones. A full teardown-and-rebuild per frame is simpler but flickers and costs allocations — do the diff.
+
+`create_widget` switches on `WidgetType` and instantiates the corresponding cppux widget. `apply_style` maps `StyleRecord` onto cppux style calls. `setup_events` installs a lambda that builds an `EventRecord` and calls `event_handler_`.
+
+### 26.5 `BrowserWindow`
+
+```cpp
+BrowserWindow(const std::string& host, uint16_t port);
+bool initialize();
+void run();
+void shutdown();
+void navigate(const std::string& path);
+void send_event(const EventRecord&);
+```
+
+`on_frame_received` dispatches: `HANDSHAKE_ACK` → mark ready; `WIDGET_TREE` → deserialize + render; `WIDGET_UPDATE` → parse id + partial; `WIDGET_REMOVE` → `renderer_->remove(id)`; `NAVIGATE` → change path; `PING` → reply `PONG`.
+
+`navigate(path)` sends a `NAVIGATE` event; the server responds with a fresh `WIDGET_TREE`. This is the entire "page load" mechanism.
+
+---
+
+## 27. Desktop Widgets
+
+### 27.1 Design **[P]**
+
+A small, always-on-top cppux window fed by one binary route.
+
+```
+┌─────────────────────────────────────┐
+│ Dashboard Widget          [_] [□] [×]│
+├─────────────────────────────────────┤
+│  ┌───────────────────────────────┐  │
+│  │ Rendered widget tree          │  │
+│  │ (from binary stream)          │  │
+│  └───────────────────────────────┘  │
+├─────────────────────────────────────┤
+│ Connected: 9090 │ 60 fps │ 2 ms     │
+└─────────────────────────────────────┘
+```
+
+### 27.2 Widget catalog
+
+| Widget | Route | Shows |
+|---|---|---|
+| Dashboard | `/ux/dashboard` | metrics, charts, service status |
+| Monitor | `/ux/monitor` | CPU, memory, thermal |
+| Notifications | `/ux/events` | event feed |
+| Terminal | `/ux/terminal` | interactive console |
+| File preview | `/ux/file_preview` | file content |
+| Query results | `/ux/query_results` | database output |
+
+`gen_application` emits `/ux/app_state`, `/ux/presentation`, `/ux/events` — map your widget to one of those, or declare your own in a `gen_webserver` definition.
+
+### 27.3 `DesktopWidget` **[P]**
+
+```cpp
+DesktopWidget(const std::string& title, const std::string& host, uint16_t port,
+              const std::string& stream_path, int width, int height);
+bool initialize();
+void run();
+void shutdown();
+```
+
+`run()` connects, sends `HANDSHAKE` carrying `stream_path`, then loops: poll cppux events, receive frames, sleep ~16 ms for 60 fps.
+
+**The emitted version has three defects** (§30): it constructs `BinaryStreamConnection(-1, host)` with an invalid descriptor; it calls `window_->poll_events()` which may not exist; and its frame switch handles `FrameType::EVENT`, which is client→server and should never arrive at a client.
+
+### 27.4 Command line
+
+```
+<name>_widget --host localhost --port 9090 --path /ux/dashboard \
+              --width 400 --height 300
+```
+
+The emitted `main()` parses exactly these five flags.
+
+---
+
+## 28. Browser Output Options **[P]**
+
+### 28.1 CEF
+
+`gen_webserver.py emit_cef_browser` produces `<name>_browser.cpp` and a `CMakeLists.txt`.
+
+**Generated pieces:** `BrowserConfig` (host, ports, cache path, user agent, sandbox, GPU), `CPPUXSchemeHandler : CefResourceHandler`, `CPPUXSchemeHandlerFactory`, `BrowserClient : CefClient + CefLifeSpanHandler`, `BrowserApp : CefApp`, and a `main()` calling `CefExecuteProcess` → `CefInitialize` → `CefRegisterSchemeHandlerFactory("cppux"/"lowl")` → `CefBrowserHost::CreateBrowser` → `CefRunMessageLoop` → `CefShutdown`.
+
+**Known gaps:**
+
+- `CPPUXSchemeHandler::Read` sets `bytes_read = 0` and returns `false` — the scheme serves nothing.
+- `Open` constructs no connection; the earlier draft's `BinaryStreamRenderer` was dropped from the final emitter.
+- `BrowserApp` has no `OnContextCreated`, so no `window.cppux` JS API is injected.
+- `window_info.SetAsChild(nullptr, rect)` is wrong for a top-level window; use `SetAsPopup` or pass a real parent handle.
+- `find_package(CEF REQUIRED PATHS ...)` — CEF's binary distribution ships its own CMake macros, not a `CEFConfig.cmake`. Use `cef_macros` / `FindCEF` from the distribution.
+- The CMake lists `../<name>_binary_stream.cpp`, which is never emitted (§30, B-01).
+
+**Verdict:** a scaffold, not a working browser. Budget real integration time.
+
+### 28.2 Firefox
+
+`emit_firefox_extension` produces `manifest.json`, `background.js`, and a native-messaging host manifest.
+
+**Known gaps:**
+
+- **Manifest V2.** Modern Firefox requires MV3. Migrate: `background.scripts` → `background.service_worker` (or event pages), `browser_action` → `action`, host permissions split from `permissions`.
+- `content.js` and `popup.html` are referenced by the earlier design but the final emitter writes only `manifest.json` and `background.js`.
+- Assigning `window.cppux` from a content script hits Firefox's page/content isolation. Inject via a `<script>` element or `exportFunction`/`cloneInto`.
+- **Native messaging is JSON with a 4-byte length prefix and per-message size caps.** Binary frames must be base64-encoded and chunked. That makes this path unsuitable for high-rate render streams — fine for control messages and occasional snapshots.
+
+**Verdict:** appropriate for a companion extension, not for the primary renderer.
+
+### 28.3 Embedded cppux
+
+`emit_embedded_browser` produces `<name>_embedded_browser.hpp` with `EmbeddedConfig` and an `EmbeddedBrowser` class whose `initialize()` returns `true` and whose `run()`/`shutdown()` are empty.
+
+`gen_webserver.py emit_desktop_widget` separately produces `<name>_widget.cpp` (§27.3).
+
+**Verdict:** the recommended target, and the least complete. This is where to invest.
+
+### 28.4 Recommendation matrix
+
+| Need | Choose |
+|---|---|
+| Render your own widget trees, fast, small | **embedded cppux** (Option C) |
+| A desktop status widget | **embedded cppux** desktop widget |
+| Show third-party web content alongside | **hybrid** — lightweight webview panel |
+| Full W3C fidelity is a hard requirement | **CEF**, and accept the cost |
+| Browser companion / control surface | **Firefox MV3 extension** |
+
+---
+
+## 29. YAML Configuration
+
+### 29.1 In `gen_webserver`
+
+```yaml
+listeners:
+  - protocol: cppux_binary
+    port: 9090
+    bind: 127.0.0.1
+    binary_format: cppux/v2
+    compression: zstd
+    max_frame_size: 16MiB
+    keepalive: 30s
+
+  - protocol: cppux_encrypted
+    port: 9443
+    bind: 0.0.0.0
+    cipher_component: ciphers/stream.yaml
+    binary_format: cppux/v2
+    compression: zstd
+    max_frame_size: 32MiB
+    key_env: GC_STREAM_KEY
+    handshake: { mode: mutual, rounds: 3, timeout: 10s }
+
+binary_routes:
+  - { path: /ux/dashboard, handler: dashboard_stream, stream_type: render,
+      direction: server_to_client, backends: [metrics_db] }
+  - { path: /ux/events, handler: event_stream, stream_type: events,
+      direction: bidirectional }
+
+security:
+  binary_stream:
+    max_connections: 100
+    frame_timeout: 30s
+    require_handshake: true
+    verify_sequence: true
+
+browser:
+  engine: embedded          # cef | firefox | embedded
+  output: application       # application | embedded_component | both
+  target: { server_host: localhost, binary_port: 9090, encrypted_port: 9443 }
+  embedded:
+    cppux_source: ../cppux-native
+    window: { title: "Dashboard", width: 800, height: 600, resizable: true }
+    panels:
+      - { id: main, type: cppux_stream, port: 9090, path: /ux/dashboard }
+  binary_rendering:
+    protocol: cppux/v2
+    decoder: builtin
+    frame_buffer_size: 64MiB
+    render_thread_count: 4
+```
+
+Validation: `cppux_encrypted` without `cipher_component` is **`W017`**; an unknown `compression` is **`W016`**; `stream_type` outside `render|events|data` is **`W023`**.
+
+### 29.2 In `gen_application`
+
+```yaml
+stream:
+  enabled: true
+  port: 9091
+  bind: 127.0.0.1
+  protocol: cppux/v2
+  compression: zstd
+  max_frame_size: 32MiB
+  title: "Margin Watch"
+  width: 460
+  height: 320
+  web_script: scripts/web_portal.ps
+  web_mount: /workspace
+
+build:
+  output: [cppux_plugin, binary_stream, web_component]
+```
+
+Emits `stream/<app>_stream.yaml` (a `gen_webserver` definition) and, with `web_component`, `stream/<app>_web.json`.
+
+---
+
+## 30. Defects Register — Binary Streams
+
+### 30.1 Blockers
+
+| ID | Where | Defect | Fix |
+|---|---|---|---|
+| **B-01** | `gen_webserver.emit_binary_stream` | Emits only `<name>_binary_stream.hpp`. **No `.cpp` is generated**, yet the CEF CMake lists `../<name>_binary_stream.cpp`. Link fails. | Emit an implementation file, or make the header header-only with inline definitions. |
+| **B-02** | frame types | Registry A and Registry B collide on five values (§22.2). | Adopt the reconciliation in §22.2; add widget codes at `0x43`–`0x47`. |
+| **B-03** | namespace | `Compression` (main header) and `CompressionType` (stream header) are two enums for one concept in the same namespace. | Unify on `CompressionType`. |
+
+### 30.2 Correctness
+
+| ID | Where | Defect | Fix |
+|---|---|---|---|
+| **B-04** | `FrameHeader::serialize/deserialize` | Host byte order, not explicit little-endian. | Use `put_u32`/`get_u32` (§22.7). |
+| **B-05** | `WidgetRecord` | 38 wire bytes vs 40 in-memory. Struct `memcpy` desyncs the stream. | Field-by-field encoding. |
+| **B-06** | `WidgetTreeSerializer` | `text_offset` set to string *index*, not byte offset. | Accumulate byte offsets (§23.5). |
+| **B-07** | `EventRecord` | Anonymous union, no wire layout defined. | Define the explicit encoding in §24.3. |
+| **B-08** | `HandshakePayload` / `Ack` | Rely on incidental padding. | `static_assert` sizes; serialize field-by-field. |
+| **B-09** | `receive_frame` (design) | No mandated order of validate/allocate/verify. | Validate `frame_size` **before** allocating; verify CRC **before** decompressing. |
+
+### 30.3 Emitted-code defects
+
+| ID | Where | Defect | Fix |
+|---|---|---|---|
+| **B-10** | `emit_desktop_widget` | `BinaryStreamConnection(-1, host)` — invalid socket. | Use a client connection that creates its own socket (§26.2). |
+| **B-11** | `emit_desktop_widget` | Frame switch handles `FrameType::EVENT` (client→server) on the client. | Handle `WIDGET_TREE`/`UPDATE`/`REMOVE`/`PING`. |
+| **B-12** | `emit_desktop_widget` | `window_->poll_events()`, `cppux::WindowFlags::ALWAYS_ON_TOP` assumed. | Reconcile with cppux headers. |
+| **B-13** | `emit_cef_browser` | `CPPUXSchemeHandler::Read` always returns false; `Open` opens nothing. | Implement against `StreamConnection`. |
+| **B-14** | `emit_cef_browser` | No `OnContextCreated`; no `window.cppux` injection. | Restore the JS API injection. |
+| **B-15** | `emit_cef_browser` | `SetAsChild(nullptr, rect)` for a top-level window. | `SetAsPopup`, or a real parent handle. |
+| **B-16** | `emit_cef_browser` CMake | `find_package(CEF REQUIRED PATHS ...)`. | Use CEF's distribution macros. |
+| **B-17** | `emit_firefox_extension` | MV2 manifest. | Migrate to MV3. |
+| **B-18** | `emit_firefox_extension` | `content.js` / `popup.html` referenced but not emitted. | Emit them, or drop the references. |
+| **B-19** | `emit_embedded_browser` | `initialize()` returns true; `run()`/`shutdown()` empty. | Implement against §26. |
+| **B-20** | `EncryptedBinaryStream` (design) | Unprefixed cipher symbol names; raw `dlopen` of `.gcs`. | Use `abi.prefix` and the generated loader (§25.4). |
+
+### 30.4 Fix order
+
+1. **B-02, B-03** — settle the wire contract and the enum. Nothing else is stable until these are fixed.
+2. **B-01** — emit an implementation; nothing links without it.
+3. **B-04 … B-09** — encoding correctness and the two security-critical checks.
+4. **B-10 … B-12, B-19** — make the embedded client actually work.
+5. **B-20** — encrypted channels.
+6. **B-13 … B-18** — CEF and Firefox, only if you need them.
+
+---
+
+## 31. Implementation Roadmap
+
+The shortest path to a working native binary browser:
+
+| Step | Deliverable | Depends on |
+|---|---|---|
+| 1 | Canonical `cppux_protocol.hpp` — reconciled frame types, one compression enum, LE put/get helpers | B-02, B-03, B-04 |
+| 2 | `frame_codec.cpp` — `read_exact`, `write_exact`, header encode/decode, CRC32, validate-before-allocate | 1, B-09 |
+| 3 | `compression.cpp` — none + zstd (gzip/lz4 later) | 2 |
+| 4 | `widget_wire.cpp` — serializer + deserializer with the five bounds checks | 1, B-05, B-06 |
+| 5 | `event_wire.cpp` — explicit event encoding | 1, B-07 |
+| 6 | `stream_connection.cpp` — client socket ownership + receive thread | 2, 3 |
+| 7 | `widget_renderer.cpp` — diffing renderer against cppux | 4, cppux reconciliation |
+| 8 | `browser_window.cpp` — frame dispatch, navigate, event send | 5, 6, 7 |
+| 9 | `desktop_widget.cpp` — regenerate from the fixed classes | 8, B-10…B-12 |
+| 10 | Server: listener + server + dispatcher | 2, 3, 4 |
+| 11 | `encrypted_stream.cpp` — gcgen loader + prefixed symbols | 10, B-20 |
+| 12 | Update `gen_webserver.py` to emit all of the above | 1–11 |
+
+Steps 1–8 give you a client that renders a widget tree from a hand-written test server. That is the milestone worth aiming at first; everything after is breadth.
+
+---
+
+## Next in Sequence
 
