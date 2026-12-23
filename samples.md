@@ -1,6 +1,4 @@
-I'll write ten complete, runnable examples that build from a simple scratchpad up to a full enterprise suite — including the office suite, mail system, the phone/desktop dual-UI pattern, and the spreadsheet-engine concept app. Every one is written against the actual `gen_application.py` schema.
 
----
 
 # Ten Worked Examples
 
