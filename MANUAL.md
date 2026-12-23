@@ -872,3 +872,955 @@ It does not parse, lint, or interpret your script. It does not verify that a `sc
 
 Volume I has established the factory model, the complete `genapp/v1` schema, the component registry, the action/event system, plugin ABIs, the `gen_container` data layer, the calculation engine, publishing, and scripting.
 
+# MANUAL.md — Volume II-A
+
+## The UI Component Library
+
+*Continues from Volume I (§0–§10). Section numbering is continuous.*
+
+---
+
+## 11. Component Library Conventions
+
+### 11.1 Status of the library
+
+Forty-two components are registered. **Seven are written in C++** — the layout category, which is the chrome every application needs. The remaining thirty-five are specified but not yet implemented.
+
+| Category | Count | Status |
+|---|---|---|
+| layout | 7 | **[I]** written; integration defects listed in §20 |
+| editor | 5 | **[D]** |
+| view | 7 | **[D]** |
+| chart | 5 | **[D]** |
+| ai | 3 | **[D]** |
+| nav | 3 | **[D]** |
+| pos | 6 | **[D]** |
+| reading | 3 | **[D]** |
+| community | 3 | **[D]** |
+
+The seven implemented components are sufficient to build a working application shell — window chrome, navigation, multi-document tabs, split panes, docked panels, and dialogs. Everything inside the content area is still to be written.
+
+### 11.2 The file set
+
+Every component ships five files:
+
+```
+components/<category>/<name>/
+  <name>.hpp          # types, config structs, class declarations
+  <name>.cpp          # implementation
+  <name>_abi.cpp      # extern "C" bridge + CX_PLUGIN registration
+  <name>.yaml         # genapp/v1 component definition (options, events)
+  CMakeLists.txt      # shared-library target
+```
+
+### 11.3 Namespace and base class
+
+All components live in `namespace lowl_components`. Every widget derives from `cppux::Widget` and overrides some subset of:
+
+```cpp
+void on_paint(cppux::PaintContext& ctx);
+bool on_mouse_down(cppux::MouseEvent& e);
+bool on_mouse_up(cppux::MouseEvent& e);
+bool on_mouse_move(cppux::MouseEvent& e);
+bool on_mouse_leave();
+bool on_mouse_wheel(cppux::MouseEvent& e);
+bool on_key_down(cppux::KeyEvent& e);
+bool on_key_char(cppux::KeyEvent& e);
+bool on_double_click(cppux::MouseEvent& e);
+void on_resize(int width, int height);
+```
+
+Returning `true` means "handled, stop propagation." Composite widgets (`ToolbarGroup`, `SidebarSection`, `StatusSegment`, `PanelManager`) forward to the child whose `bounds().contains(e.x, e.y)` is true.
+
+### 11.4 Assumed cppux surface — **reconcile before building**
+
+> **Important.** These components were written against an *assumed* cppux API. Your actual `cppux-native` headers may differ in names or signatures. Reconcile this list first; most porting effort is here, not in the component logic.
+
+| Assumed symbol | Used for |
+|---|---|
+| `cppux::Widget` | base class; `bounds()`, `set_bounds()`, `set_focusable()`, `set_tooltip()`, `invalidate()` |
+| `cppux::Rect{x,y,width,height}` | geometry; `.contains(x,y)` |
+| `cppux::Color::from_hex(...)`, `::white()`, `::transparent()` | colors |
+| `cppux::PaintContext` | `set_color`, `set_font`, `set_opacity`, `fill_rect`, `fill_rounded_rect`, `draw_rounded_rect`, `fill_ellipse`, `draw_line`, `draw_text`, `draw_text_wrapped`, `draw_icon`, `measure_text` |
+| `cppux::TextAlign` | `LEFT_TOP`, `LEFT_CENTER`, `CENTER`, `RIGHT_CENTER` |
+| `cppux::FontWeight` | `MEDIUM`, `SEMIBOLD` |
+| `cppux::MouseEvent` | `.x`, `.y`, `.button`, `.delta_y` |
+| `cppux::KeyEvent` | `.key`, `.char_code`, `.modifiers` |
+| `cppux::Key` | `Enter`, `Space`, `Escape`, `Backspace`, `Tab`, `Left`, `Right`, `Up`, `Down`, `W` |
+| `cppux::Modifier` | `CTRL`, `SHIFT` |
+| `cppux::MouseButton` | `MIDDLE` |
+| `cppux::key_to_shortcut(e)` | shortcut string construction |
+| `cppux::time_ms()` | animation timing |
+| `cppux::Window`, `cppux::Application` | shell hosting |
+| `cppux::ComponentRegistry::instance()` | `.load(name)`, `.invoke(target)` |
+| `cppux::ScriptVM::instance()` | `.run(name)` |
+| `CX_PLUGIN`, `CPPUX_EXPORT`, `CPPUX_EXPORT_COMPONENT` | ABI macros |
+
+If `draw_icon` does not exist under that name, the Material icon rendering path is the first thing to fix — every toolbar and sidebar item depends on it.
+
+### 11.5 The ABI bridge pattern
+
+Each component exports a small, stable C surface. Handles are opaque; a single static instance is held per library.
+
+```cpp
+static std::unique_ptr<Toolbar> g_toolbar;
+
+extern "C" {
+  CPPUX_EXPORT const char* toolbar_component_name();
+  CPPUX_EXPORT const char* toolbar_component_version();
+  CPPUX_EXPORT int   toolbar_create(const char* style, const char* position);
+  CPPUX_EXPORT void  toolbar_destroy();
+  CPPUX_EXPORT void* toolbar_get_widget();
+  /* ...mutators... */
+}
+
+CX_PLUGIN(toolbar_component, "1.0.0", "Toolbar component for cppux applications")
+CPPUX_EXPORT_COMPONENT(toolbar_component)
+```
+
+**Convention:** `<name>_create` returns `0` on success, `-1` on failure. Mutators return `0`/`-1`. String arguments are `const char*` and MAY be `nullptr` (treated as empty). Boolean arguments are `int` (non-zero = true). `get_widget()` returns the raw `cppux::Widget*` for parenting.
+
+> **Lifetime caution.** The single-static-instance pattern means one instance per loaded library. Two toolbars in one process require either two library copies or a refactor to handle-based creation. This is a known limitation, not a design goal.
+
+### 11.6 Component YAML shape
+
+```yaml
+apiVersion: genapp/v1
+kind: component
+metadata: { name, version, category, description }
+ui:       { widget_type, focusable, styles, ... }
+options:  { <key>: { type, default, min, max, choices } }
+events:   [ { name, payload: { <field>: <type> } } ]
+build:    { dependencies, output_type }
+```
+
+`options` is the component's own contract. `gen_application` passes `components[].config` through **unvalidated** — the component validates at runtime. Declare defaults here so the generator and the runtime agree.
+
+### 11.7 Build
+
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(<name> VERSION 1.0.0 LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_library(<name> SHARED <name>.cpp <name>_abi.cpp)
+target_include_directories(<name> PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+set_target_properties(<name> PROPERTIES OUTPUT_NAME "<name>" VERSION 1.0.0 SOVERSION 1)
+install(TARGETS <name> LIBRARY DESTINATION lib)
+```
+
+---
+
+## 12. `toolbar` **[I]**
+
+### 12.1 Purpose
+
+The application's command surface. Four styles, optional ribbon tabs, grouped items, Material icons, toggle state, keyboard shortcuts, and collapse.
+
+### 12.2 Types
+
+```cpp
+enum class ToolbarStyle    : uint8_t { RIBBON, CLASSIC, MINIMAL, ADAPTIVE };
+enum class ToolbarPosition : uint8_t { TOP, BOTTOM, LEFT, RIGHT };
+enum class ItemState       : uint8_t { NORMAL, HOVER, PRESSED, TOGGLED, DISABLED };
+```
+
+### 12.3 Configuration
+
+**`ToolbarItemConfig`**
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `id` | string | — | dispatch key |
+| `label` | string | — | text (classic/ribbon) |
+| `icon` | string | — | Material name |
+| `tooltip` | string | — | hover text |
+| `shortcut` | string | — | appended to tooltip; registered separately for dispatch |
+| `action` | string | `id` | dispatch target |
+| `toggle` | bool | false | item is a toggle |
+| `toggled` | bool | false | current toggle state |
+| `enabled` | bool | true | disabled items render at 0.4 opacity |
+| `visible` | bool | true | hidden items are skipped in layout |
+| `width` | int | 0 | 0 = auto (36 px) |
+
+**`ToolbarGroupConfig`** — `name`, `label`, `items`, `visible`.
+**`ToolbarTabConfig`** — `name`, `label`, `icon`, `groups`, `visible`.
+
+**`ToolbarConfig`**
+
+| Field | Default | Meaning |
+|---|---|---|
+| `style` | `RIBBON` | see §12.2 |
+| `position` | `TOP` | edge |
+| `height` | 48 | classic height |
+| `ribbon_height` | 96 | ribbon height (32 px tab strip + content) |
+| `icon_size` | 24 | icon square |
+| `item_spacing` | 4 | between items |
+| `group_spacing` | 12 | between groups |
+| `padding` | 8 | leading inset |
+| `show_labels` | true | render text |
+| `show_tooltips` | true | hover tooltips |
+| `collapsible` / `collapsed` | true / false | collapse to 24 px |
+| `background_color` | `#F5F5F5` | |
+| `foreground_color` | `#333333` | |
+| `accent_color` | `#4A90D9` | toggle underline, active tab |
+| `hover_color` | `#E8E8E8` | |
+| `active_color` | `#D0D0D0` | pressed |
+| `border_color` | `#DDDDDD` | bottom rule |
+| `tabs` / `groups` | empty | ribbon tabs ‖ flat groups |
+
+### 12.4 Class API
+
+```cpp
+Toolbar(const ToolbarConfig& = {});
+
+void set_style(ToolbarStyle);
+void set_position(ToolbarPosition);
+void set_collapsed(bool);
+void toggle_collapsed();
+ToolbarStyle style() const;
+bool is_collapsed() const;
+
+void add_tab(const ToolbarTabConfig&);
+void remove_tab(const std::string& name);
+void set_active_tab(const std::string& name);
+void set_active_tab(int index);
+ToolbarTab* active_tab();
+int tab_count() const;
+
+void add_group(const ToolbarGroupConfig&);
+void remove_group(const std::string& name);
+ToolbarGroup* find_group(const std::string& name);
+int group_count() const;
+
+void add_item(const std::string& group_name, const ToolbarItemConfig&);
+void remove_item(const std::string& id);            // see §20
+ToolbarItem* find_item(const std::string& id);      // see §20
+void set_item_enabled(const std::string& id, bool);
+void set_item_toggled(const std::string& id, bool);
+void set_item_visible(const std::string& id, bool);
+
+void set_action_handler(std::function<void(const std::string&)>);
+void register_shortcut(const std::string& shortcut, const std::string& action);
+
+ToolbarConfig get_config() const;
+void apply_config(const ToolbarConfig&);
+```
+
+`set_action_handler` receives the resolved **action** string (or `id` when action is empty). `register_shortcut` populates a map consulted in `on_key_down`; the shortcut string in `ToolbarItemConfig` is display-only.
+
+### 12.5 Rendering behavior
+
+- **RIBBON** paints a 32 px tab strip, then the active tab's groups. Active tab gets a 2 px accent underline.
+- **CLASSIC / MINIMAL** paint groups left-to-right with a separator at each group's right edge and an optional group label at the bottom.
+- **ADAPTIVE** renders ribbon above 800 px width, classic below.
+- **Collapsed** paints only the chevron button.
+- Item background: hover `#E8E8E8`, pressed `#D0D0D0`, toggled `#D6E4F0` plus a 3 px accent bar at the bottom.
+- Tooltip appears after a 500 ms hover timer and appends the shortcut in parentheses.
+
+### 12.6 Events
+
+| Event | Payload |
+|---|---|
+| `item_clicked` | `{item_id, action}` |
+| `tab_changed` | `{tab_name}` |
+| `collapsed_changed` | `{collapsed}` |
+| `shortcut_triggered` | `{shortcut, action}` |
+
+### 12.7 ABI
+
+```
+toolbar_component_name() / toolbar_component_version()
+toolbar_create(style, position) -> int
+toolbar_destroy()
+toolbar_add_tab(name, label) -> int
+toolbar_add_group(tab_name, group_name, group_label) -> int
+toolbar_add_item(group_name, id, label, icon, action) -> int
+toolbar_set_item_enabled(id, enabled) -> int
+toolbar_set_item_toggled(id, toggled) -> int
+toolbar_set_active_tab(name) -> int
+toolbar_set_collapsed(collapsed) -> int
+toolbar_get_widget() -> void*
+```
+
+> `toolbar_add_group` ignores `tab_name` and adds to the flat group list. For ribbon layouts, populate `ToolbarTabConfig::groups` before construction. See §20.
+
+### 12.8 Usage
+
+```cpp
+ToolbarConfig cfg;
+cfg.style = ToolbarStyle::RIBBON;
+
+ToolbarTabConfig file_tab;
+file_tab.name = "file"; file_tab.label = "File";
+ToolbarGroupConfig g; g.name = "file"; g.label = "File";
+g.items = {
+  {"new",  "New",  "note_add", "New document", "Ctrl+N", "new"},
+  {"save", "Save", "save",     "Save",         "Ctrl+S", "script:autosave"},
+};
+file_tab.groups.push_back(g);
+cfg.tabs.push_back(file_tab);
+
+Toolbar tb(cfg);
+tb.set_action_handler([&](const std::string& a){ shell.dispatch(a); });
+tb.register_shortcut("Ctrl+S", "script:autosave");
+```
+
+---
+
+## 13. `sidebar` **[I]**
+
+### 13.1 Purpose
+
+Collapsible navigation with typed sections, item selection, search, and drag-resize.
+
+### 13.2 Types
+
+```cpp
+enum class SidebarPosition    : uint8_t { LEFT, RIGHT };
+enum class SidebarSectionType : uint8_t { TREE_VIEW, LIST_VIEW, GRID_VIEW, SEARCH, CUSTOM };
+enum class SidebarState       : uint8_t { EXPANDED, COLLAPSED, HIDDEN };
+```
+
+### 13.3 Configuration
+
+**`SidebarItemConfig`** — `id`, `label`, `icon`, `tooltip`, `action`, `expandable`, `expanded`, `selected`, `enabled`, `depth`, `parent_id`, `children`, `metadata`.
+
+`depth` drives indentation (16 px per level). `metadata["badge"]` renders a pill on the right. `children` is carried but **not flattened** — supply a pre-order list with explicit `depth`, or flatten yourself. See §20.
+
+**`SidebarSectionConfig`** — `name`, `label`, `icon`, `type`, `binds_to`, `collapsible`, `collapsed`, `visible`, `items`, `options`.
+
+**`SidebarConfig`**
+
+| Field | Default |
+|---|---|
+| `position` | `LEFT` |
+| `width` / `min_width` / `max_width` | 260 / 180 / 400 |
+| `header_height` | 40 |
+| `item_height` | 32 |
+| `section_spacing` | 4 |
+| `padding` | 8 |
+| `resizable` / `collapsible` | true / true |
+| `show_header` / `show_search` | true / true |
+| `title` / `title_icon` | `"Navigator"` / `"sidebar"` |
+| `background_color` | `#F8F9FA` |
+| `foreground_color` | `#333333` |
+| `border_color` | `#E0E0E0` |
+| `hover_color` | `#EEEEEE` |
+| `selected_color` | `#E3F2FD` |
+| `accent_color` | `#4A90D9` |
+
+### 13.4 Class API
+
+```cpp
+Sidebar(const SidebarConfig& = {});
+
+void set_state(SidebarState);
+void toggle_state();                 // EXPANDED <-> COLLAPSED
+SidebarState state() const;
+bool is_visible() const;             // != HIDDEN
+
+void set_width(int);                 // clamped to [min_width, max_width]
+int width() const;
+
+void add_section(const SidebarSectionConfig&);
+void remove_section(const std::string& name);
+SidebarSection* find_section(const std::string& name);
+void set_section_collapsed(const std::string& name, bool);
+int section_count() const;
+
+void add_item(const std::string& section, const SidebarItemConfig&);
+void remove_item(const std::string& id);
+SidebarItem* find_item(const std::string& id);
+void select_item(const std::string& id);   // exclusive across all sections
+void clear_selection();
+std::string selected_item_id() const;
+
+void set_search_enabled(bool);
+void perform_search(const std::string&);   // see §20
+
+void set_action_handler(std::function<void(const std::string&)>);
+void set_selection_handler(std::function<void(const std::string&)>);
+```
+
+### 13.5 Interaction
+
+- Clicking a section header toggles collapse (when `collapsible`).
+- Clicking an item's chevron toggles expansion without selecting.
+- `select_item` clears every section's selection first, then selects and fires `selection_handler_`.
+- Dragging the 4 px edge resizes; delta is negated for `RIGHT`.
+- Keyboard: `Enter`/`Space` activates, `Right`/`Left` expand/collapse an expandable item.
+- Search box: typing fires the handler per keystroke; `Enter` re-fires; the clear button resets.
+
+### 13.6 Events
+
+`item_selected {item_id, action}` · `section_collapsed {section_name, collapsed}` · `search_performed {query}` · `width_changed {width}` · `state_changed {state}`
+
+### 13.7 ABI
+
+```
+sidebar_create(title, position, width) -> int
+sidebar_add_section(name, label, icon, type) -> int      // type: tree|list|grid|search
+sidebar_add_item(section, id, label, icon, action, depth) -> int
+sidebar_select_item(id) -> int
+sidebar_set_collapsed(collapsed) -> int
+sidebar_set_width(width) -> int
+sidebar_set_section_collapsed(name, collapsed) -> int
+sidebar_get_widget() -> void*
+```
+
+---
+
+## 14. `statusbar` **[I]**
+
+### 14.1 Purpose
+
+Bottom-of-window state: labels, progress, indicators, toggles, separators — with **data binding** so the runtime can push values without knowing widget internals.
+
+### 14.2 Types
+
+```cpp
+enum class StatusItemType  : uint8_t { LABEL, ICON, PROGRESS, SEPARATOR, BUTTON, TOGGLE, INDICATOR };
+enum class StatusAlignment : uint8_t { LEFT, CENTER, RIGHT };
+enum class IndicatorState  : uint8_t { IDLE, ACTIVE, SUCCESS, WARNING, ERROR, SYNCING };
+```
+
+Indicator colors: idle `#9E9E9E`, active/syncing `#2196F3`, success `#4CAF50`, warning `#FF9800`, error `#F44336`. `SYNCING` additionally pulses at ~500 ms.
+
+### 14.3 Configuration
+
+**`StatusItemConfig`** — `id`, `type`, `alignment`, `text`, `format`, `binds_to`, `icon`, `tooltip`, `progress`, `indeterminate`, `progress_color`, `action`, `toggled`, `indicator_state`, `width`, `min_width`, `padding`, `visible`, `enabled`, `foreground_color`, `font_size`.
+
+> **Quirk:** `font_size` is a `std::string`, not an int. Empty means 12. Set `"11"` rather than `11`. See §20.
+
+**`format`** supports exactly one placeholder, `{value}`, substituted with the bound value. With no format, the bound value replaces the text outright.
+
+**`StatusBarConfig`** — `height` 28, colors (`#F5F5F5` bg, `#666666` fg, `#E0E0E0` border, plus accent/success/warning/error/syncing), `font_family` `"Inter"`, `font_size` 12, `item_spacing` 12, `padding` 8, `show_border` true, `show_grip` true, `segments`.
+
+### 14.4 Class API
+
+```cpp
+StatusBar(const StatusBarConfig& = {});
+
+void add_segment(const StatusSegmentConfig&);
+void remove_segment(const std::string& name);
+StatusSegment* find_segment(const std::string& name);
+
+void add_item(const std::string& segment, const StatusItemConfig&);
+void remove_item(const std::string& id);
+StatusItem* find_item(const std::string& id);
+
+void set_text(const std::string& item_id, const std::string&);
+void set_value(const std::string& item_id, const std::string&);
+void set_progress(const std::string& item_id, float);        // clamped 0..1
+void set_indicator(const std::string& item_id, IndicatorState);
+
+void bind(const std::string& item_id, const std::string& source);
+void update_binding(const std::string& source, const std::string& value);
+
+void set_action_handler(std::function<void(const std::string&)>);
+```
+
+### 14.5 The binding mechanism
+
+`bind(item_id, source)` records a forward map and appends to a reverse index. `update_binding(source, value)` fans out to **every** item bound to that source. This is the intended integration point: the runtime pushes `document.word_count`, `sync.state`, `ai.processing` without touching widgets.
+
+```cpp
+sb.bind("words", "document.word_count");
+sb.bind("sync",  "sync.state");
+// later, from the data layer:
+sb.update_binding("document.word_count", "1,284");
+sb.update_binding("sync.state", "synced");
+```
+
+### 14.6 Events
+
+`item_clicked {item_id, action}` · `binding_updated {source, value}` · `indicator_changed {item_id, state}`
+
+### 14.7 ABI
+
+```
+statusbar_create(height) -> int
+statusbar_add_segment(name, alignment) -> int              // left|center|right
+statusbar_add_label(segment, id, text, binds_to) -> int    // auto-binds when binds_to non-empty
+statusbar_add_progress(segment, id, width) -> int
+statusbar_add_indicator(segment, id) -> int
+statusbar_add_separator(segment) -> int
+statusbar_set_text(id, text) / statusbar_set_value(id, value) -> int
+statusbar_set_progress(id, float) -> int
+statusbar_set_indicator(id, state) -> int                  // idle|active|success|warning|error|syncing
+statusbar_update_binding(source, value) -> int
+statusbar_get_widget() -> void*
+```
+
+---
+
+## 15. `tab_bar` **[I]**
+
+### 15.1 Purpose
+
+Multi-document navigation with close buttons, pinning, modified indicators, reordering, and overflow.
+
+### 15.2 Types
+
+```cpp
+enum class TabBarStyle     : uint8_t { UNDERLINE, BOXED, PILL, MINIMAL };
+enum class TabBarPosition  : uint8_t { TOP, BOTTOM, LEFT, RIGHT };
+enum class TabState        : uint8_t { NORMAL, HOVER, ACTIVE, DRAGGING };
+enum class TabOverflowMode : uint8_t { SCROLL, DROPDOWN, SHRINK, NONE };
+```
+
+### 15.3 Configuration
+
+**`TabConfig`** — `id`, `label`, `icon`, `tooltip`, `color`, `closable`, `closeable` (alias), `draggable`, `pinned`, `modified`, `enabled`, `visible`, `min_width` 80, `max_width` 200, `metadata`.
+
+Pinned tabs render at 40 px, are laid out first, and are not closable. `modified` draws an 8 px `#FF9800` dot.
+
+**`TabBarConfig`** — `style` UNDERLINE, `position` TOP, `overflow_mode` SCROLL, `height` 36, `tab_min_width` 80, `tab_max_width` 200, `tab_spacing` 2, `padding` 4, `show_new_button`/`show_close_buttons`/`show_icons`/`show_modified_indicator` true, `allow_reorder`/`allow_close`/`allow_new`/`middle_click_close` true, colors, `tabs`, `active_tab_id`.
+
+### 15.4 Class API
+
+```cpp
+TabBar(const TabBarConfig& = {});
+
+void add_tab(const TabConfig&);
+void add_tab(const std::string& id, const std::string& label, const std::string& icon = "");
+void remove_tab(const std::string& id);
+void close_tab(const std::string& id);       // see §20 (double handler)
+Tab* find_tab(const std::string& id);
+Tab* get_tab(int index);
+int  tab_count() const;
+int  tab_index(const std::string& id) const;
+
+void set_active_tab(const std::string& id);
+void set_active_tab(int index);
+std::string active_tab_id() const;
+Tab* active_tab();
+void activate_next_tab();                    // wraps
+void activate_prev_tab();                    // wraps
+
+void set_tab_modified(const std::string&, bool);
+void set_tab_pinned(const std::string&, bool);
+void set_tab_label(const std::string&, const std::string&);   // stub, §20
+void set_tab_icon(const std::string&, const std::string&);    // stub, §20
+
+void move_tab(const std::string& id, int new_index);
+void move_tab_left(const std::string& id);
+void move_tab_right(const std::string& id);
+
+void scroll_left();  void scroll_right();     // §20: missing helper
+bool can_scroll_left() const; bool can_scroll_right() const;
+
+void set_tab_click_handler(std::function<void(const std::string&)>);
+void set_tab_close_handler(std::function<void(const std::string&)>);
+void set_new_tab_handler(std::function<void()>);
+void set_reorder_handler(std::function<void(const std::string&, int)>);
+```
+
+### 15.5 Keyboard
+
+`Ctrl+Tab` next · `Ctrl+Shift+Tab` previous · `Ctrl+W` close active · middle-click closes.
+
+### 15.6 Events
+
+`tab_selected {tab_id}` · `tab_closed {tab_id}` · `tab_reordered {tab_id, new_index}` · `new_tab_requested {}` · `tab_pinned {tab_id, pinned}`
+
+### 15.7 ABI
+
+```
+tab_bar_create(style) -> int                 // underline|boxed|pill|minimal
+tab_bar_add_tab(id, label, icon) -> int
+tab_bar_remove_tab(id) -> int
+tab_bar_set_active(id) -> int
+tab_bar_set_modified(id, modified) -> int
+tab_bar_set_pinned(id, pinned) -> int
+tab_bar_move_tab(id, new_index) -> int
+tab_bar_tab_count() -> int
+tab_bar_get_widget() -> void*
+```
+
+---
+
+## 16. `split_view` **[I]**
+
+### 16.1 Purpose
+
+Two resizable panes with a draggable divider — the backbone of mail (list ‖ reader) and editor-with-preview layouts.
+
+### 16.2 Types
+
+```cpp
+enum class SplitOrientation  : uint8_t { HORIZONTAL, VERTICAL };
+enum class DividerStyle      : uint8_t { LINE, HANDLE, GRADIENT, NONE };
+enum class CollapseDirection : uint8_t { FIRST, SECOND, NONE };
+```
+
+`HORIZONTAL` = side-by-side, vertical divider. `VERTICAL` = stacked, horizontal divider.
+
+### 16.3 Configuration
+
+**`SplitPanelConfig`** — `name`, `title`, `icon`, `min_size` 100, `max_size` 0 (unlimited), `preferred_size` 0, `collapsible`, `collapsed`, `resizable`, `visible`, `background_color`, `metadata`.
+
+**`SplitViewConfig`** — `orientation` HORIZONTAL, `divider_style` HANDLE, `collapse_direction` NONE, `divider_width` 6, `divider_hover_width` 8, `split_ratio` 0.5, `min_panel_size` 50, `allow_collapse`/`allow_resize`/`show_divider`/`double_click_collapse` true, `divider_color` `#E0E0E0`, `divider_hover_color` `#4A90D9`, `divider_active_color` `#2196F3`, `background_color` `#F5F5F5`, `first_panel`, `second_panel`.
+
+### 16.4 Class API
+
+```cpp
+SplitView(const SplitViewConfig& = {});
+
+void set_orientation(SplitOrientation);
+void toggle_orientation();
+SplitOrientation orientation() const;
+
+void  set_split_ratio(float);      // clamped 0..1; min/max panel not enforced (§20)
+float split_ratio() const;
+void  set_split_position(int pixels);
+int   split_position() const;
+
+SplitPanel* first_panel();
+SplitPanel* second_panel();
+void set_panel_content(int index, cppux::Widget*);
+
+void collapse_panel(int index);
+void expand_panel(int index);
+void toggle_panel(int index);
+bool is_panel_collapsed(int index) const;
+
+void set_panel_min_size(int, int);   // stub, §20
+void set_panel_max_size(int, int);   // stub, §20
+void set_panel_size(int index, int pixels);
+int  panel_size(int index) const;
+
+void set_divider_style(DividerStyle);
+void set_divider_width(int);
+
+void set_resize_handler(std::function<void(float)>);
+void set_collapse_handler(std::function<void(int, bool)>);
+void set_orientation_handler(std::function<void(SplitOrientation)>);
+```
+
+### 16.5 Interaction
+
+Divider hit area is the divider rect plus 4 px on the drag axis. Dragging updates the ratio live; `resize_handler_` fires on mouse-up. Double-click collapses in `collapse_direction`. `Ctrl+Left/Right` nudges the ratio by 0.05 (Up/Down when vertical). A collapsed panel gets a zero rect and is skipped in painting.
+
+`HANDLE` draws three 4 px dots along the divider's long axis. `GRADIENT` currently delegates to `LINE` (§20).
+
+### 16.6 Events
+
+`split_resized {ratio}` · `panel_collapsed {panel_index, collapsed}` · `orientation_changed {orientation}`
+
+### 16.7 ABI
+
+```
+split_view_create(orientation) -> int        // horizontal|vertical
+split_view_set_orientation(orientation) -> int
+split_view_set_ratio(float) -> int
+split_view_collapse_panel(index) / expand_panel(index) / toggle_panel(index) -> int
+split_view_is_collapsed(index) -> int
+split_view_get_widget() -> void*
+```
+
+---
+
+## 17. `panel` **[I]**
+
+### 17.1 Purpose
+
+Dockable, collapsible, pinnable container with a header and action buttons. `PanelManager` arbitrates four docks.
+
+### 17.2 Types
+
+```cpp
+enum class PanelDock        : uint8_t { LEFT, RIGHT, TOP, BOTTOM, FLOATING };
+enum class PanelState       : uint8_t { EXPANDED, COLLAPSED, HIDDEN, PINNED };
+enum class PanelHeaderStyle : uint8_t { DEFAULT, MINIMAL, TABS, NONE };
+```
+
+### 17.3 Configuration
+
+**`PanelActionConfig`** — `id`, `icon`, `tooltip`, `action`, `toggle`, `toggled`, `visible`.
+
+The strings `"close"`, `"collapse"`, and `"pin"` are **reserved actions** wired to the panel's own handlers.
+
+**`PanelConfig`** — `name`, `title`, `icon`, `dock` RIGHT, `header_style` DEFAULT, `width` 300, `height` 200, `min_width` 150, `max_width` 500, `min_height` 100, `max_height` 400, `resizable`/`collapsible`/`closeable`/`pinnable` true, `pinned`/`floating`/`modal` false, `background_color` `#FFFFFF`, `header_color` `#F5F5F5`, `border_color` `#E0E0E0`, `accent_color` `#4A90D9`, `header_actions`, `metadata`.
+
+> **Header actions default to empty.** The YAML lists collapse/pin/close, but the C++ constructor does not populate them. Add them explicitly (§17.7) or via `panel_add_action`. See §20.
+
+### 17.4 Class API
+
+```cpp
+Panel(const PanelConfig& = {});
+
+void set_state(PanelState);
+PanelState state() const;
+void expand(); void collapse(); void toggle(); void hide(); void show();
+bool is_expanded() const; bool is_collapsed() const; bool is_hidden() const;
+
+void set_pinned(bool); void toggle_pinned(); bool is_pinned() const;
+void set_dock(PanelDock); PanelDock dock() const;
+
+void set_width(int);   // clamped
+void set_height(int);  // clamped
+int width() const; int height() const;
+
+void set_content(cppux::Widget*);
+cppux::Widget* content() const;
+PanelHeader* header();
+void set_title(const std::string&);
+void set_icon(const std::string&);
+
+void add_header_action(const PanelActionConfig&);
+void remove_header_action(const std::string& id);
+void set_action_toggled(const std::string& id, bool);
+
+void set_close_handler(std::function<void()>);
+void set_collapse_handler(std::function<void(bool)>);
+void set_pin_handler(std::function<void(bool)>);
+void set_resize_handler(std::function<void(int,int)>);
+void set_action_handler(std::function<void(const std::string&)>);
+
+void animate_expand();   // stub: calls expand()
+void animate_collapse(); // stub: calls collapse()
+```
+
+### 17.5 `PanelManager`
+
+```cpp
+void add_panel(std::unique_ptr<Panel>);
+void remove_panel(const std::string& name);
+Panel* find_panel(const std::string& name);
+int panel_count() const;
+void set_panel_dock(const std::string& name, PanelDock);
+std::vector<Panel*> panels_in_dock(PanelDock);
+void expand_all(); void collapse_all(); void hide_all(); void show_all();
+void layout();
+```
+
+`layout()` computes the maximum width per left/right dock and maximum height per top/bottom dock, then insets each panel accordingly. Top/bottom panels span the width remaining between the side docks. Hidden panels are skipped. **Multiple panels in the same dock overlap** — stacking is not implemented (§20).
+
+### 17.6 Events
+
+`panel_closed {panel_name}` · `panel_collapsed {panel_name, collapsed}` · `panel_pinned {panel_name, pinned}` · `panel_resized {panel_name, width, height}` · `action_triggered {action_id}`
+
+### 17.7 Usage — populating the header
+
+```cpp
+PanelConfig cfg;
+cfg.name = "ai"; cfg.title = "AI Assistant"; cfg.icon = "smart_toy";
+cfg.dock = PanelDock::RIGHT; cfg.width = 320;
+cfg.header_actions = {
+  {"collapse", "chevron_right", "Collapse", "collapse", false, false, true},
+  {"pin",      "flag",          "Pin",      "pin",      true,  false, true},
+  {"close",    "close",         "Close",    "close",    false, false, true},
+};
+Panel p(cfg);
+p.set_content(&ai_widget);
+p.set_collapse_handler([&](bool c){ shell.relayout(); });
+```
+
+### 17.8 ABI
+
+```
+panel_create(title, dock) -> int             // left|right|top|bottom|floating
+panel_set_state(state) -> int                // expanded|collapsed|hidden
+panel_toggle() -> int
+panel_set_pinned(pinned) -> int
+panel_set_width(w) / panel_set_height(h) -> int
+panel_set_title(title) -> int
+panel_add_action(id, icon, action) -> int
+panel_get_widget() -> void*
+```
+
+---
+
+## 18. `dialog` **[I]**
+
+### 18.1 Purpose
+
+Modal and modeless windows: title bar, content area, button bar. Specializations for message, input, and progress.
+
+### 18.2 Types
+
+```cpp
+enum class DialogType     : uint8_t { GENERIC, MESSAGE, INPUT, CONFIRM, FILE_OPEN,
+                                      FILE_SAVE, COLOR_PICKER, FONT_PICKER, PROGRESS, SETTINGS };
+enum class DialogModality : uint8_t { MODAL, MODELESS, APPLICATION_MODAL };
+enum class DialogButton   : uint8_t { OK, CANCEL, YES, NO, APPLY, CLOSE, HELP, CUSTOM };
+enum class DialogResult   : uint8_t { NONE, OK, CANCEL, YES, NO, APPLY, CLOSE, CUSTOM };
+enum class DialogIcon     : uint8_t { NONE, INFO, WARNING, ERROR, QUESTION };
+```
+
+### 18.3 Configuration
+
+**`DialogButtonConfig`** — `type`, `label`, `icon`, `action`, `is_default`, `is_cancel`, `enabled`, `visible`. Empty `label` falls back to the type's canonical text.
+
+**`DialogConfig`** — `name`, `title`, `icon`, `message`, `type` GENERIC, `modality` MODAL, `dialog_icon` NONE, `width` 400, `height` 300, `min_width` 200, `max_width` 800, `min_height` 150, `max_height` 600, `resizable` false, `closeable` true, `center_on_parent` true, `show_title_bar` true, `show_button_bar` true, `animate` true, `background_color` `#FFFFFF`, `title_color` `#333333`, `border_color` `#E0E0E0`, `accent_color` `#4A90D9`, `overlay_color` `rgba(0,0,0,0.3)`, `buttons`, `metadata`.
+
+Geometry is fixed: title bar 40 px, button bar 52 px, buttons 80×32 right-aligned with 8 px gaps.
+
+### 18.4 Class API
+
+```cpp
+Dialog(const DialogConfig& = {});
+
+void show(); void hide(); void close();
+bool is_visible() const;
+void set_result(DialogResult); DialogResult result() const;
+
+void set_content(cppux::Widget*);
+cppux::Widget* content() const;
+void set_message(const std::string&);
+
+void add_button(const DialogButtonConfig&);
+void remove_button(int index);
+void set_button_enabled(int index, bool);
+
+void center_on_screen();                       // stub, §20
+void center_on_parent(cppux::Widget* parent);
+void set_position(int x, int y);
+
+void set_close_handler(std::function<void(DialogResult)>);
+void set_button_handler(std::function<void(DialogResult)>);
+
+static DialogResult show_message(title, message, DialogIcon = INFO);
+static bool         show_confirm(title, message);
+static std::string  show_input(title, prompt, default_value = "");
+```
+
+> **The static helpers do not block.** They construct, `show()`, and return immediately — so they always yield `NONE` / `false` / `""`. A modal event loop is required (§20). Use the instance API with handlers until then.
+
+### 18.5 Specializations
+
+| Class | Notes |
+|---|---|
+| `MessageDialog(title, message, icon, buttons={})` | defaults to a single OK; 350×180 |
+| `InputDialog(title, prompt, default="")` | carries `value_`; **no text field is created** (§20) |
+| `ProgressDialog(title, message)` | `set_progress`, `set_indeterminate`; 350×150, no button bar, not closeable. **`set_message` recurses infinitely** (§20) |
+
+### 18.6 Events
+
+`dialog_opened {dialog_name}` · `dialog_closed {dialog_name, result}` · `button_clicked {button_type}`
+
+### 18.7 ABI
+
+```
+dialog_create(title, type) -> int      // message|input|confirm|progress|settings
+dialog_show() / dialog_hide() / dialog_close() -> int
+dialog_set_message(message) -> int
+dialog_add_button(type, label) -> int  // ok|cancel|yes|no|apply|close
+dialog_show_message(title, message) -> int    // returns DialogResult cast
+dialog_show_confirm(title, message) -> int    // 1 = yes
+dialog_get_widget() -> void*
+```
+
+---
+
+## 19. The Remaining Thirty-Five Components **[D]**
+
+Specification sketches. Each will follow the §11.2 file set and §11.5 YAML shape.
+
+### 19.1 Editors
+
+| Component | Core options | Notes |
+|---|---|---|
+| `text_editor` | `mode` (plain‖rich_text), `spell_check`, `word_wrap`, `auto_save`, `auto_save_interval`, `font_family`, `font_size`, `line_spacing`, `show_ruler`, `show_line_numbers`, `tab_width` | Emits `content_changed`, `selection_changed`, `cursor_moved`, `save_requested`. Toolbar targets: `bold`, `italic`, `underline`, `align`, `bullets`, `font_size`, `spellcheck`. |
+| `code_editor` | `language`, `theme`, `line_numbers`, `tab_width`, `auto_complete`, `bracket_match`, `fold` | Syntax highlighting via a lexer table; no LSP in v1. |
+| `spreadsheet_editor` | `show_formula_bar`, `show_grid_lines`, `frozen_rows`, `frozen_cols`, `recalc` | Hosts the calc engine (§8). Cell model backed by `gen_container`. |
+| `markdown_editor` | `live_preview`, `split_ratio`, `syntax_highlight`, `gfm` | Composes `text_editor` + a renderer. |
+| `form_editor` | `fields`, `required`, `one_field_per_row`, `touch_targets`, `validation_mode` | Field types: text, number, date, select, checkbox, file, json. |
+
+### 19.2 Views
+
+`list_view` (`mode` flat‖threaded‖card, `primary_field`, `secondary_field`, `badge_field`, `swipe_actions`, `touch_targets`, `show_preview`) · `grid_view` (`columns`, `show_thumbnails`, `multi_select`) · `table_view` (`columns`, `sortable`, `filterable`, `page_size`) · `tree_view` (`expandable`, `checkboxes`, `indent_per_level`) · `calendar_view` (`view_modes`, `rsvp`) · `timeline_view` (`zoom_range`, `lane_grouping`) · `kanban_view` (`columns`, `wip_limits`, `drag_between_columns`).
+
+### 19.3 Charts
+
+`chart_view` (`chart_types`, `data_source`, `legend`, `axis_format`) · `graph_renderer` (`engine` cairo‖skia, `antialias`, `dpi`) · `presentation_view` (`slide_size`, `transitions`, `presenter_mode`) · `map_view` (`tile_source`, `show_places`, `show_routes`, `clustering`) · `diagram_view` (`diagram_types`, `snap_to_grid`, `connector_style`).
+
+### 19.4 AI
+
+`ai_assistant` (`capabilities`, `context_window`, `temperature`, `max_tokens`, `streaming`, `show_history`, `max_history`) · `ai_suggestion_bar` (`trigger_delay_ms`, `max_suggestions`, `accept_key`) · `ai_review_panel` (`layout` side_by_side‖unified, `show_diff`, `accept_reject`).
+
+### 19.5 Navigation
+
+`file_explorer` (`root`, `show_hidden`, `preview`, `operations`) · `search_panel` (`advanced_filters`, `voice_input`, `saved_searches`) · `version_history` (`compare_mode`, `restore`, `max_revisions`).
+
+### 19.6 POS
+
+`pos_terminal` · `product_grid` (`columns`, `show_images`, `show_prices`, `category_filter`, `touch_targets`) · `cart_view` (`editable_quantities`, `show_subtotal`) · `payment_panel` (`methods`, `split_payment`) · `receipt_view` (`paper_width`, `printer`) · `inventory_view` (`low_stock_threshold`, `reorder_alert`).
+
+### 19.7 Reading
+
+`book_reader` (`formats`, `font_family`, `font_size`, `line_spacing`, `margins`, `themes`) · `library_view` (`show_covers`, `sort_by`, `group_by`) · `annotation_panel` (`highlight_colors`, `note_types`).
+
+### 19.8 Community
+
+`feed_view` (`post_types`, `infinite_scroll`, `show_reactions`) · `chat_panel` (`group_chat`, `direct_messages`, `file_sharing`) · `event_calendar` (`view_modes`, `rsvp`, `reminders`).
+
+---
+
+## 20. Known Defects Register
+
+These are real defects in the seven implemented components. They are listed rather than hidden because a manual that omits them is worse than no manual.
+
+### 20.1 Compile blockers — fix first
+
+| ID | Component | Defect | Fix |
+|---|---|---|---|
+| **L-01** | `toolbar` | `Toolbar::find_item` contains `for (auto& group : *tab)` but `ToolbarTab` has no `begin()`/`end()`. **Will not compile.** | Add `groups()` accessor returning `const std::vector<std::unique_ptr<ToolbarGroup>>&`, iterate that. |
+| **L-02** | `tab_bar` | `scroll_right()` and `can_scroll_right()` call `total_tabs_width()`, which is never declared or defined. **Will not compile.** | Add `int total_tabs_width() const;` summing per-tab widths plus spacing. |
+
+### 20.2 Runtime faults
+
+| ID | Component | Defect | Impact | Fix |
+|---|---|---|---|---|
+| **L-03** | `dialog` | `ProgressDialog::set_message(m)` calls `set_message(m)` — unbounded recursion. | Stack overflow on first call. | Call `Dialog::set_message(m)`. |
+| **L-04** | `panel` | `is_collapsed()` tests `state_ == COLLAPSED`, but `on_paint` gates content on `state_ == EXPANDED`. A `PINNED` panel paints no content. | Pinned panels appear empty. | Paint content when `state_ == EXPANDED \|\| state_ == PINNED`. |
+| **L-05** | `tab_bar` | `close_tab()` calls `remove_tab()` then fires `tab_close_handler_`; the `Tab` close path already fired it. | Handler runs twice. | Fire only in `close_tab`, or only in the `Tab` callback. |
+| **L-06** | `split_view`, `panel` | `apply_config()` rebuilds `divider_` / `header_` without re-registering handlers. | Drag and header buttons stop working after reconfigure. | Extract a `wire_children()` helper; call from ctor and `apply_config`. |
+| **L-07** | `dialog` | `MessageDialog` / `InputDialog` / `ProgressDialog` call `apply_config` in their ctor, which rebuilds the bars and drops handlers. | Buttons and close do nothing. | Same as L-06. |
+
+### 20.3 Layout defects
+
+| ID | Component | Defect | Fix |
+|---|---|---|---|
+| **L-08** | all composites | `layout_items()` / `layout_groups()` run in the constructor, when `bounds()` is still zero-sized. Children get zero width until the first `on_resize`. | Call layout from `on_resize` and after `set_bounds`; guard against zero bounds. |
+| **L-09** | `toolbar` | `ToolbarTab::layout_groups` uses a hard-coded 200 px per group. | Measure items; sum widths. |
+| **L-10** | `statusbar` | `StatusBar::layout` uses a hard-coded 200 px per segment; `CENTER` alignment is never laid out; `StatusItem::preferred_width` is unused. | Measure via `PaintContext`; implement center band. |
+| **L-11** | `panel` | `PanelManager` overlaps multiple panels in the same dock. | Implement stacking or tabbing per dock. |
+| **L-12** | `panel` | `PanelHeader::hit_action` indexes by position including invisible actions, while `paint_actions` skips them. | Build a visible-action index used by both. |
+| **L-13** | `dialog` | `center_on_parent` uses `config_.width/height`, not `bounds()`. | Use bounds. |
+
+### 20.4 Stubs — declared but not implemented
+
+| ID | Component | Member |
+|---|---|---|
+| **L-14** | `toolbar` | `remove_item` (empty body) |
+| **L-15** | `sidebar` | `perform_search` (no filtering) |
+| **L-16** | `tab_bar` | `set_tab_label`, `set_tab_icon`, `paint_scroll_buttons`, `paint_overflow_dropdown` |
+| **L-17** | `split_view` | `set_panel_min_size`, `set_panel_max_size`, `paint_gradient`; `min_panel_size` unenforced in `set_split_ratio` |
+| **L-18** | `panel` | `animate_expand`, `animate_collapse` (call non-animated versions) |
+| **L-19** | `dialog` | `center_on_screen`, `paint_overlay`, `animate_open`, `animate_close`; static `show_*` helpers do not block; `InputDialog` creates no text field |
+
+### 20.5 Design limitations (not bugs)
+
+| ID | Scope | Limitation |
+|---|---|---|
+| **L-20** | all | One static instance per loaded library. Multiple instances need a handle-based ABI. |
+| **L-21** | `sidebar` | `children` is carried but not flattened; supply pre-order items with explicit `depth`. |
+| **L-22** | `statusbar` | `StatusItemConfig::font_size` is a `std::string`. |
+| **L-23** | `toolbar` | `toolbar_add_group` ignores `tab_name`; ribbon groups must be set pre-construction. |
+| **L-24** | all | Written against an assumed cppux API (§11.4). Reconcile before building. |
+
+### 20.6 Recommended fix order
+
+1. **L-01, L-02** — nothing builds until these are gone.
+2. **L-24** — reconcile the cppux surface; expect renames.
+3. **L-03, L-04, L-05** — crashes and visibly wrong behavior.
+4. **L-06, L-07, L-08** — reconfiguration and first-paint correctness.
+5. **L-09 … L-13** — layout fidelity.
+6. **L-14 … L-19** — fill stubs as features are needed.
+
+---
+
