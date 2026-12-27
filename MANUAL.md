@@ -1,86 +1,83 @@
 # gen_application — Production Manual
 
-![version](https://img.shields.io/badge/gen__application-2.0.0-blue)
-![schema](https://img.shields.io/badge/schema-genapp%2Fv2-informational)
-![packs](https://img.shields.io/badge/packs-genpack%2Fv1-informational)
-![python](https://img.shields.io/badge/python-3.9%2B-3776ab)
-![cxx](https://img.shields.io/badge/cxx-CXScript%20ABI%202-orange)
-![cpp](https://img.shields.io/badge/C%2B%2B-20-00599c)
-![platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macos-lightgrey)
-![vault](https://img.shields.io/badge/vault-genetic__cipher%20CNSA%202.0-8e44ad)
-![license](https://img.shields.io/badge/license-MIT-green)
-
-**Version 2.0.0 · Schema `genapp/v2` · Pack ABI `genpack/v1`**
+**Version 3.0.0 · Schema `genapp/v3` · Pack ABI `genpack/v1`**
 
 ---
 
-## Table of contents
+## Table of Contents
 
 1. [Overview](#1-overview)
 2. [Installation](#2-installation)
-3. [Quick start](#3-quick-start)
-4. [CLI reference](#4-cli-reference)
-5. [The binding model](#5-the-binding-model)
-6. [YAML reference](#6-yaml-reference)
-7. [cxx scripting](#7-cxx-scripting)
-8. [UXDOM and stylesheets](#8-uxdom-and-stylesheets)
-9. [Packs and components](#9-packs-and-components)
-10. [System components and virtual tables](#10-system-components-and-virtual-tables)
-11. [The vault](#11-the-vault)
-12. [The sheet-directed data engine](#12-the-sheet-directed-data-engine)
-13. [Artifacts and deployment](#13-artifacts-and-deployment)
-14. [Worked examples](#14-worked-examples)
-15. [Diagnostics reference](#15-diagnostics-reference)
-16. [Output structure](#16-output-structure)
-17. [Operations](#17-operations)
-18. [Compatibility](#18-compatibility)
-19. [Appendices](#19-appendices)
+3. [The v3 Model](#3-the-v3-model)
+4. [Binding Model](#4-binding-model)
+5. [Capability System](#5-capability-system)
+6. [Sheet-Directed Data Engine](#6-sheet-directed-data-engine)
+7. [Vault & Security](#7-vault--security)
+8. [Artifacts & Deployment](#8-artifacts--deployment)
+9. [CLI Reference](#9-cli-reference)
+10. [Complete YAML Schema](#10-complete-yaml-schema)
+11. [`.ps` Language Reference](#11-ps-language-reference)
+12. [Worked Examples](#12-worked-examples)
+13. [Diagnostics Reference](#13-diagnostics-reference)
+14. [Output Structure](#14-output-structure)
+15. [Operations & Troubleshooting](#15-operations--troubleshooting)
+16. [Compatibility & Migration](#16-compatibility--migration)
+17. [Appendices](#17-appendices)
 
 ---
 
 ## 1. Overview
 
-### 1.1 What it does
+### 1.1 What gen_application does
 
-`gen_application.py` reads one YAML definition and manufactures a complete application: data layer, plugin components, UXDOM interface with stylesheets, cxx scripts, forms and flows, device input, verification channels, display projections, a spreadsheet model that directs the database engine, publishing views, search and AI, sync, and streaming. With `--compile` it produces a **native application image linked against cppux for the selected OS**, a **cppux backend service**, or both.
+`gen_application.py` is an application factory that manufactures complete desktop, kiosk, and server applications from a single definition file. The definition has two halves:
 
-### 1.2 The three architectural commitments
+- **The YAML envelope** declares what the application *may* touch: data sources, components, devices, rendering functions, I/O channels, and sandbox ceilings.
+- **The embedded `.ps` program** declares what the application *does*: interface construction, event handling, data manipulation, projections, and user experience.
 
-| Commitment | Meaning |
-|---|---|
-| **Sources name their consumers** | All wiring is declared at the data source (table, column, sheet cell, device, verify rule). Components declare behavior only. |
-| **The core knows only contracts** | Domain nouns live in packs; OS nouns live behind cppux backends or compile flags. |
-| **One model, many lowerings** | The same definition lowers to a local image or a server backend; semantics never change, only the physical profile. |
+The compiler parses both, proves that the program stays within the grants, and emits the full application. With `--compile`, it builds native artifacts: application images linked against cppux for the selected OS, or backend services that project the same app to any frontend.
 
-### 1.3 Pipeline
+### 1.2 Architecture
 
 ```
-application.yaml (genapp/v2)
-   │
-   ├─ load & migrate (v1 → v2)
-   ├─ resolve packs (genpack/v1)
-   ├─ validate (A0xx)
-   ├─ resolve bindings (A3xx) ──► wiring map
-   ├─ analyze sheet ──► lineage + advisor
-   │
-   ▼ emit
-data/ plugins/ uxdom/ styles/ ui/ scripts/ forms/ flows/
-devices/ verify/ displays/ sheet/ publish/ server/
-live/ security/ search/ sync/ stream/ app_manifest.json
-   │
-   ▼ --compile
+application.yaml (genapp/v3)
+│
+├─ GRANTS ────── data sources · component allowlist · devices · render · io
+│                sandbox ceiling · vault · security
+├─ POLICY ────── sheet engine · sync · publish · search · ai
+└─ source: ───── THE APPLICATION (.ps)
+                   window · toolbar · view · style · forms · flows
+                   events · sound · haptics · projections · rendering
+│
+▼ compile
+grants.json · sandbox/profile.json · uxdom/ · styles/ · ui/ · app.ps[b]
 artifacts/<kind>-<target>/
 ```
 
-### 1.4 The commit pipeline
+### 1.3 The one invariant
 
-Every write — form submit, editor save, device capture, script mutation — flows through one ordered transaction:
+> **YAML grants, `.ps` strategizes.** A program may *narrow* its grants, never *widen* them.
 
-```
-validate → write → sheet recalc (same txn) → verify → publish → sync outbox → events/live/projection
-```
+This single rule turns the YAML into an auditable, signable capability manifest and makes the program's reach **provable at compile time** and **enforced again at runtime**.
 
-There is no second write door. This is what guarantees that derived values, published artifacts, and projected displays never disagree with stored data.
+### 1.4 Two languages, two jobs
+
+| Language | Builds | Compile targets |
+|---|---|---|
+| **`.ps`** | Applications — interface, experience, events, projections | `aot` · `vm` · `hybrid` |
+| **cxx** | Components, system modules, pack templates | `aot` · `vm` · `hybrid` |
+
+Both lower through the same processor and host registry, verified against the same `.cxmanifest`.
+
+### 1.5 Why use it
+
+- **Provable security.** The program cannot reach past the envelope; the compiler says so with codes, and the runtime enforces it.
+- **The `.ps` is the renderer.** Window, toolbar, views, forms, flows, style, drawing — all authored in code, not abstracted into config.
+- **One storage API.** Every feature reads and writes through the same gen_container component — MapDB, SQLite, PostgreSQL, files, or system-backed virtual tables.
+- **The spreadsheet directs the database.** Dynamic ranges declare the workload; an advisor derives indexes and incremental aggregates locally, stored procedures and views on the server.
+- **Security is a layer, not a rewrite.** Add a vault and seal columns without touching the UI.
+- **One definition, two artifacts.** Native image or headless backend — semantics never change, only the physical profile.
+- **Multi-display is a projection.** The same data re-styled for a customer or wall screen with its own fonts, colors, and spacing.
 
 ---
 
@@ -101,7 +98,7 @@ There is no second write door. This is what guarantees that derived values, publ
 | Tool | Flag | Enables |
 |---|---|---|
 | `gen_data_component.py` | `--gdc` | building the data layer and plugins |
-| `gen-desktop` (cxx processor) | `--gen-desktop` | AOT lowering, `.cxb` bytecode, template execution |
+| `gen-desktop` (cxx/ps processor) | `--gen-desktop` | AOT lowering, `.cxb` bytecode, template execution |
 | `gcgen` (genetic_cipher) | `--gcgen` | vault key sealing, sealed components |
 | cppux runtime | — | running images, hosting backend surfaces |
 | gen_webserver | — | backend web mounts, handler tables |
@@ -115,99 +112,81 @@ git clone https://github.com/amatarazzoconsulting/gen_application.git
 cd gen_application
 pip install pyyaml
 python gen_application.py --version
-# gen_application 2.0.0 (genapp/v2)
+# gen_application 3.0.0 (genapp/v3)
 ```
 
 ---
 
-## 3. Quick start
+## 3. The v3 Model
 
-```bash
-python gen_application.py pack list                       # what's installed
-python gen_application.py template --list                 # available starters
-python gen_application.py template --kind notes -o notes.yaml
-python gen_application.py lint notes.yaml                 # validate + resolve
-python gen_application.py wires notes.yaml                # see the wiring diagram
-python gen_application.py build notes.yaml -o gen/ --dry-run
-python gen_application.py build notes.yaml -o gen/ --compile --artifact application_image
+### 3.1 File structure
+
+A `genapp/v3` definition is a single YAML file with three top-level sections:
+
+```yaml
+apiVersion: genapp/v3
+kind: application
+
+metadata: { name: app_name, version: 1.0.0, category: productivity }
+
+# ── GRANTS ────────────────────────────────────────────────
+data: [ ... ]              # data sources
+components: [ ... ]        # component allowlist
+devices: [ ... ]           # device grants
+render: { ... }            # rendering functions
+io: { ... }                # input/output channels
+sandbox: { ... }           # ceiling (dirs, memory, net, api)
+security: { ... }          # auth, audit, document policy
+vault: { ... }             # encryption envelope
+
+# ── POLICY ────────────────────────────────────────────────
+sheet: { ... }             # spreadsheet engine
+sync: { ... }              # synchronization
+publish: { ... }           # publishing views
+search: { ... }            # search config
+ai: { ... }                # AI capabilities
+
+# ── THE APPLICATION ───────────────────────────────────────
+source:
+  language: ps
+  mode: aot                # aot | vm | hybrid
+  entry: main
+  inline: |
+    ...the .ps program...
+
+build:
+  artifacts: [ ... ]
 ```
+
+### 3.2 Locked flattenings
+
+To reduce nesting, three sections accept shorthand forms:
+
+1. **`data:`** may be a bare list of sources (no `sources:` wrapper).
+2. **`components:`** may be a bare list (the allowlist; `deny:` optional alongside).
+3. **`source:`** may be a bare block scalar (the `.ps` program); `language/mode/entry` come from pragmas or `build`.
+
+### 3.3 The commit pipeline
+
+Every write — form submit, editor save, device capture, script mutation — flows through one ordered transaction:
+
+```
+validate → write → sheet recalc (same txn) → verify → publish → sync outbox → events/live/projection
+```
+
+There is no second write door. This guarantees that derived values, published artifacts, and projected displays never disagree with stored data.
 
 ---
 
-## 4. CLI reference
+## 4. Binding Model
 
-```
-gen_application.py <command> [options]
-```
+### 4.1 The rule
 
-### 4.1 Commands
-
-| Command | Purpose |
-|---|---|
-| `build DEFINITION` | Validate, resolve packs, execute cxx templates, emit all layers, optionally compile |
-| `lint DEFINITION...` | Validate only; binding resolution, capability checks, sheet lineage |
-| `wires DEFINITION` | Print the wiring diagram (source → control.slot, access, currency) |
-| `template` | List or emit a starter definition |
-| `components` | List the merged component registry with pack provenance |
-| `icons` | List or search the Material icon registry |
-| `schema` | Print the annotated schema, whole or one section |
-| `pack` | `list` · `show ID` · `verify PATH` · `install SRC` |
-| `cxx` | `compile FILE [--mode aot\|vm]` · `check FILE` |
-
-### 4.2 `build` options
-
-| Option | Default | Meaning |
-|---|---|---|
-| `-o, --out DIR` | `gen/<name>` | Output directory |
-| `--dry-run` | off | Validate and plan; no writes, no tool invocation |
-| `--compile` | off | Build artifacts through the sibling toolchain |
-| `--artifact KIND` | all declared | Select artifact kind(s); repeatable |
-| `--target OS` | per artifact | `linux` \| `windows` \| `macos` |
-| `--compiler C` | per artifact | `gcc` \| `clang` \| `msvc` |
-| `--configuration C` | `Release` | `Release` \| `Debug` \| `RelWithDebInfo` |
-| `--pack-path DIR` | — | Add a pack search path; repeatable |
-| `--gdc PATH` | `$PATH` | Path to `gen_data_component.py` |
-| `--gcgen PATH` | `$PATH` | Path to `gcgen` |
-| `--gen-desktop PATH` | `$PATH` | Path to the cxx processor |
-| `--jobs N` | CPU count | Parallel compile jobs |
-| `--no-cache` | off | Bypass the emission cache |
-| `--strict` | off | Treat warnings as errors |
-| `--report FMT` | `text` | `text` \| `json` diagnostics |
-
-### 4.3 Other command options
-
-- **`lint`** — `--strict`, `--report`, `--pack-path`, `--artifact KIND` (resolve capabilities against that artifact).
-- **`wires`** — `--report text|json`, `--pack-path`.
-- **`template`** — `--kind NAME`, `--pack ID`, `--name NAME`, `-o/--output PATH`, `--list`, `--force`, `--gen-desktop PATH`.
-- **`components`** — `--pack ID`, `--category NAME`, `--report`, `--pack-path`.
-- **`icons`** — `--search TERM`.
-- **`schema`** — `--section NAME`, `--format yaml|json`.
-- **`pack`** — `list [--report]` · `show ID` · `verify PATH` · `install SRC [--force]`.
-- **`cxx`** — `compile FILE --mode aot|vm [-o OUT]` · `check FILE`.
-
-### 4.4 Exit codes
-
-| Code | Meaning |
-|---|---|
-| 0 | Success |
-| 1 | Validation failed |
-| 2 | Usage error |
-| 4 | Build/compile failed |
-| 6 | Emission failed |
-| 10 | Missing dependency |
-| 11 | Pack resolution failed |
-
----
-
-## 5. The binding model
-
-### 5.1 The rule
-
-> **Container wiring lives in the data section. Components declare behavior. The pack declares a control's data slots once; the app author names the control.**
+> **Sources name their consumers.** Container wiring lives in the data section. Components declare behavior only. The pack declares a control's data slots once; the app author names the control.
 
 A column declares which controls read or write it. A table declares which controls consume its rowset and what establishes its current row. Non-container sources (sheet cells/ranges, devices, verify rules) declare consumers at their own site.
 
-### 5.2 Binding URIs
+### 4.2 Binding URIs
 
 | URI | Resolves to | Example |
 |---|---|---|
@@ -221,13 +200,13 @@ A column declares which controls read or write it. A table declares which contro
 | `session://<key>` | Session state | `session://current/document_id` |
 | `spec://<path>` | Read-only spec value | `spec://window/title` |
 
-### 5.3 Declaration forms
+### 4.3 Declaration forms
 
 **Column level:**
 
 ```yaml
 - { name: content, type: blob, control: editor }                     # default slot
-- { name: title,   type: text, controls: [editor.title, docs.label] }
+- { name: title, type: text, controls: [editor.title, docs.label] }
 - { name: premium, type: money,
     controls: [ { id: quote.premium, access: read },
                 { id: desk_total, access: read, format: currency } ] }
@@ -259,7 +238,7 @@ tables:
 
 **Forms** wire by `table:` plus field-name → column-name matching (`column:` overrides). They need no column declarations.
 
-### 5.4 Slots — the pack contract
+### 4.4 Slots — the pack contract
 
 Declared once in `component.yaml`, never in the app:
 
@@ -275,7 +254,7 @@ events:  { change: { payload: [field, value] }, commit: { payload: [rec] } }
 
 Directions: `in` (control reads), `out` (control publishes), `inout` (two-way). A `required: true` slot must be wired somewhere or lint fails A316.
 
-### 5.5 Action grammar
+### 4.5 Action grammar
 
 | Form | Dispatches to |
 |---|---|
@@ -291,7 +270,7 @@ Directions: `in` (control reads), `out` (control publishes), `inout` (two-way). 
 
 Bare builtins resolve to the focused component's method of that name when it exposes one; lint reports the resolution. Prefer explicit targets.
 
-### 5.6 The resolution pass
+### 4.6 The resolution pass
 
 Between validation and emission the resolver:
 
@@ -304,145 +283,152 @@ Because emission scans one authoritative site, a passing spec cannot generate an
 
 ---
 
-## 6. YAML reference
+## 5. Capability System
 
-```yaml
-apiVersion: genapp/v2      # required
-kind: application          # required
-```
-
-All sections other than `metadata` are optional. Unknown keys are preserved but warned.
-
-### 6.1 `metadata`
-
-| Key | Type | Default | Notes |
-|---|---|---|---|
-| `name` | string | — | **Required.** `[a-z][a-z0-9_]{0,63}`; used for namespaces, paths, artifacts |
-| `version` | semver | `1.0.0` | |
-| `category` | token | `productivity` | Open lowercase token. Recommended: `office media productivity utility community commerce reading creative information finance insurance realestate foodservice` |
-| `description` | string | `""` | |
-| `author` | string | `""` | |
-| `license` | string | `MIT` | |
-| `icon` | icon id | — | Validated against the Material registry |
-
-### 6.2 `window`
-
-| Key | Default | Notes |
-|---|---|---|
-| `title` | app name | |
-| `width` / `height` | 1280 / 800 | Initial size, px |
-| `min_width` / `min_height` | 640 / 480 | |
-| `resizable` | `true` | Kiosks set `false` |
-| `theme` | `modern` | `modern classic minimal dark`; sets stylesheet variables |
-| `accent_color` | `#4A90D9` | Becomes `var(--accent)` |
-| `icon` | metadata.icon | |
-
-### 6.3 `layout`
-
-```yaml
-layout:
-  toolbar:
-    style: ribbon              # ribbon | classic | minimal | adaptive
-    groups:
-      - name: file
-        items:
-          - { id: save, icon: save, action: "component:editor.save",
-              tooltip: "Save", shortcut: "Ctrl+S",
-              enabled_when: "component://editor/dirty = true" }
-  sidebar:
-    position: left             # left | right
-    width: 260
-    sections: [ { name: nav, widget: tree_view, binds_to: "container://dirs" } ]
-  statusbar:
-    items: [ { type: label, bind: { text: "sheet://Stats!B2" } } ]
-```
-
-Toolbar item keys: `id` (required, unique), `icon` (required, validated), `action` (required), `tooltip`, `shortcut`, `enabled_when` (expression over binding URIs; live-evaluated).
-
-### 6.4 `packs`
-
-```yaml
-packs:
-  - { id: core, version: "^2" }
-  - { id: forms_common, version: "^1" }
-  - { id: os_suite, version: "^1", path: ./vendor/os_suite }
-```
-
-Resolution order: `--pack-path` → `$GENAPP_PACK_PATH` → `./packs` → `~/.genapp/packs` → embedded core. Later paths shadow earlier by `(kind, name)`; shadowing warns A103.
-
-### 6.5 `requires`
-
-```yaml
-requires:
-  device.camera: {}                                       # required
-  ai.ocr: { optional: true, fallback: manual_entry }
-  display.multi: { optional: true, fallback: single_surface }
-```
-
-Capabilities are provided by packs. Resolution is per artifact/target. Unmet optional capabilities degrade to the declared fallback (info A402); unmet required capabilities fail A401.
-
-### 6.6 `components`
-
-```yaml
-components:
-  - { id: editor, ref: text_editor, slot: main, config: { spell_check: true },
-      events: { change: "script:mark_dirty" }, when: "session://mode/edit = true" }
-```
-
-| Key | Notes |
-|---|---|
-| `id` | Instance id; defaults to `ref`. Must be unique |
-| `ref` | Registry name (pack-provided) |
-| `slot` | `main panel sidebar dialog embedded toolbar statusbar` |
-| `config` | Behavior/appearance only — **never data wiring** |
-| `events` | Event → action-string map (behavior, not data) |
-| `when` | Visibility expression |
-
-### 6.7 `data`
+### 5.1 The grant envelope
 
 ```yaml
 data:
-  backend: sqlite        # mapdb|sqlite|postgresql|mysql|memory|csv|json|xml|yaml|ini
-  path: /var/lib/lowl/app/
-  uri: "postgres://host/db"
-  schema:
-    tables:
-      documents:
-        current: { key: session://current/document_id, set_by: docs.select }
-        controls: [docs]
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: title, type: text, required: true, controls: [editor.title] }
-          - { name: body, type: blob, sealed: true, control: editor }
-          - { name: weight, type: measure, unit: kg }
-          - { name: status, type: enum, values: [draft, filed], default: draft }
-          - { name: customer_id, type: ref, references: customers.id }
-        indexes:
-          - { name: ix_status_ts, columns: [status, created_at], covering: [title] }
-      files:                                   # system-backed virtual table
-        source: { component: "lib:cppux-fs", kind: directory_listing,
-                  params: { path: "session://current/dir" }, refresh: on_demand }
-        controls: [files]
-        columns: [ ... ]
-  memory: { budget_bytes: 128MiB, cache_rows: 50000, eviction: lru, on_overflow: spill }
-  advisor: { enabled: true, mode: auto }       # auto | suggest | off
-  cloud_sync: { enabled: false, provider: s3, sync_mode: bidirectional }
-  secondary: { enabled: false, driver: postgresql, uri: "…", role: central }  # central|replica
+  - name: documents
+    backend: mapdb
+    path: "$STATE/app/"
+    access: readwrite
+    columns: [ ... ]
+
+components:
+  allow: [text_editor, list_view, search_panel]
+  deny: [code_editor, file_explorer]
+
+devices:
+  - { class: scale, id: bench, transport: serial, access: read }
+
+render:
+  backends: [vector, glyph, blit]
+  functions: [path, fill, text_run, clip]
+  gpu: false
+  fonts: embedded
+
+io:
+  input: [keyboard, pointer]
+  output:
+    displays: [hdmi-0, hdmi-1]
+    audio: { channels: 2, sample_rate: 48000 }
+    haptics: { devices: [pad0], max_intensity: 0.8, max_duration_ms: 250 }
+
+sandbox:
+  profile: strict
+  dirs:
+    read: ["$STATE/app"]
+    write: ["$STATE/app"]
+    deny: ["$HOME/.ssh"]
+  memory: { budget_bytes: 128MiB, stack: 8MiB, gc: bounded }
+  cpu: { quota_ms_per_frame: 8 }
+  net: { egress: ["https://sync.example/gen"], ingress: [] }
+  api:
+    allow: ["lib:gen-container", "lib:gen-session", "lib:cppux-uxdom"]
+    functions:
+      container: [query, uuid, read_documents, write_documents]
 ```
 
-**Column types:** `uuid text memo blob int bigint decimal real money bool date time datetime json measure enum ref`.
+### 5.2 Containment checks (A7xx)
 
-**Column flags:** `primary_key required unique default sealed check unit values references control controls`.
+The compiler parses the `.ps` AST and extracts every request, then proves containment:
 
-**Index keys:** `name columns unique covering kind` (`kind: hash_keys` for MapDB).
+| Code | Violation |
+|---|---|
+| A701 | Import of a module outside `sandbox.api.allow` |
+| A702 | Call to a denied or unlisted function |
+| A703 | Component not allowed / explicitly denied |
+| A704 | Slot not granted for that component |
+| A705 | Binding targets an ungranted table or column |
+| A706 | Write intent against a `read` grant |
+| A707 | Device use not granted |
+| A708 | Render backend/function not granted |
+| A709 | I/O channel not granted |
+| A710 | Strategy widens a YAML ceiling |
+| A711 | Directory outside granted roots |
+| A712 | Network endpoint outside egress allowlist |
+| A713 | Memory strategy exceeds budget |
+| A714 | Sound/haptic exceeds granted intensity, duration, or channel count |
 
-**Memory:** `budget_bytes` (accepts `MiB`/`GiB`), `cache_rows`, `eviction: lru|lfu|fifo`, `on_overflow: spill|evict|error`.
+`A7xx` are errors under `profile: strict`. `lint --report json` is machine-readable for CI.
 
-**Advisor:** `auto` applies derived indexes to the emitted data definition; `suggest` writes recommendations only; `off` disables.
+### 5.3 Runtime enforcement
 
-**Virtual tables:** `source.component` names a cppux system module; `kind` selects the provider view; `params` may contain binding URIs; `refresh: on_demand|periodic|on_event`. Mutations go through cxx scripts followed by `container.refresh("<table>")`.
+- **`vm` mode:** the host registry registers **only granted natives**. A denied call has no symbol to resolve — the verifier rejects the bytecode at load, and the registry cannot dispatch it. Memory, timers, and directory handles are metered by the sandbox monitor.
+- **`aot` mode:** the compiler emits an OS sandbox profile (seccomp-bpf + landlock on Linux, AppContainer/pledge-equivalents elsewhere) and optionally an eBPF policy for the gen_kernel System JIT layer. The generated code contains no path to a denied service.
 
-### 6.8 `vault`
+Compile-time proof plus runtime confinement, from one declaration.
+
+---
+
+## 6. Sheet-Directed Data Engine
+
+### 6.1 Dynamic ranges
+
+Ranges are named queries with dynamic extent — they grow and shrink with the table. Reference columns as `Range[col]`, never fixed cell spans.
+
+```yaml
+sheet:
+  name: Spend
+  ranges:
+    ThisMonth: container.query("SELECT * FROM expenses WHERE date >= date('now','start of month')")
+    ByCategory: container.query("SELECT category_id, SUM(amount) AS total FROM expenses GROUP BY category_id")
+  cells:
+    B2: "=SUM(ThisMonth[amount])"
+    B3: "=COUNT(ThisMonth[id])"
+    B4: "=AVG(ThisMonth[amount])"
+  functions: [SUM, COUNT, AVG]
+  recalc: on_commit
+```
+
+### 6.2 Inputs
+
+Formulas never guess scope. Bare identifiers resolve through `inputs:`:
+
+```yaml
+sheet:
+  name: Quote
+  inputs:
+    base_rate: "form://quote_inputs/base_rate"
+    territory_factor: "form://quote_inputs/territory_factor"
+  cells:
+    B2: "=base_rate * territory_factor"
+```
+
+### 6.3 Lineage → physical design
+
+The analyzer extracts cell → range → column/filter/aggregate dependencies and writes `sheet/lineage.json`. The advisor turns that into `sheet/advisor.json`:
+
+| Lineage fact | Generated artifact |
+|---|---|
+| Range filters on `status`, `ts` | SQLite covering index; **MapDB `Keys...` selection** for `GenContainer<T, Keys...>` |
+| `SUM/AVG/COUNT` over a hot range | Incrementally maintained aggregate (delta on write) |
+| Per-row computed column | AOT computed column or trigger-maintained column |
+| Rarely referenced column | Excluded from hot cache under `data.memory` budget |
+
+`advisor.mode: auto` applies these to the emitted data definition; `suggest` emits recommendations only.
+
+### 6.4 Server lowering
+
+The same model compiles for server backends:
+
+- aggregate cells → SQL views / materialized views (`refresh` schedule)
+- procedural blocks → stored procedures
+- handler blocks → CXScript handlers stored in GenContainer tables (gen_webserver)
+- `publish` views format those views via XSLT
+
+### 6.5 Transactions and round-trip
+
+`recalc: on_commit` runs inside the write transaction — no torn reads. Editing the live sheet in `spreadsheet_editor` parses back into the model, lints, and regenerates indexes/procedures as a diffed migration.
+
+---
+
+## 7. Vault & Security
+
+### 7.1 The vault model
+
+The vault is an envelope around the data layer, not a separate store. Declare it once, mark columns `sealed: true`, and the generator routes those columns through `genetic_cipher` with a `gcgen`-sealed key.
 
 ```yaml
 vault:
@@ -453,273 +439,63 @@ vault:
   key_wrap: ML-KEM-1024
   key:
     provider: gcgen
-    seal: vault/app.key
+    seal: "$STATE/app/vault.key"
     unlock: passphrase          # passphrase | keyfile | oidc
     rotation: "P90D"
-  scope: { tables: [documents], columns: [title, body] }
+  scope: { tables: [documents], columns: [content] }
   at_rest: true
   in_transit: true
   zeroize_on_lock: true
 ```
 
-See [§11](#11-the-vault).
+### 7.2 Semantics
 
-### 6.9 `plugins`
+- Plaintext exists only inside an authenticated, unlocked session.
+- Writes re-encrypt inside the same transaction.
+- The sheet computes over plaintext in-session; derived columns are sealed if marked.
+- Audience projections redact sealed fields by construction (`security.privacy.redact_on_projection`).
+- `glob_component` artifacts are sealed for redistribution.
 
-```yaml
-plugins:
-  - { name: calc, kind: calculation }
-  - { name: fraud, kind: generic, methods: [score, explain], output_type: shared }
-```
-
-| Kind | Default ABI |
-|---|---|
-| `data_entry` | `validate`, `submit` |
-| `calculation` | `evaluate`, `evaluate_set` |
-| `graph` | `render` |
-| `reporting` | `run_report`, `export` |
-| `pos` | `open_sale`, `add_item`, `take_payment` |
-| `data_set` | `load`, `filter` |
-| `sync` | `push`, `pull`, `resolve_conflict` |
-| `generic` | `run` |
-
-Override with `methods`, `sources`, `transforms`, `backends`, `config`. `output_type: shared|static`.
-
-### 6.10 `scripts`
-
-```yaml
-scripts:
-  - name: autosave
-    ext: .cx                 # .cx | .ps | .py | .lowl
-    mode: hybrid             # aot | vm | hybrid
-    inline: |
-      from "lib:gen-container" import container
-      def run(): ...
-  - { name: nightly, source: scripts/nightly.cx, mode: aot }
-```
-
-`aot` → C++20 compiled in; `vm` → `.cxb` bytecode with the embedded VM; `hybrid` → native core plus bytecode periphery. Both backends resolve through the same host registry, verified by `.cxmanifest`.
-
-### 6.11 `forms`
-
-```yaml
-forms:
-  - name: expense
-    table: expenses
-    mode: insert              # insert | update | upsert
-    key: session://current/expense_id     # required for update
-    title: "Expense"
-    layout: grid              # grid | stack | columns
-    columns: 2
-    fields:
-      date:   { type: date, required: true, default: "today()" }
-      amount: { type: money, required: true, min: 0 }
-      dept:   { type: combo, store: false, options: [ops, eng, sales] }
-      project:
-        type: combo
-        source:
-          query: "SELECT id,name FROM projects WHERE dept=${form://expense/dept}"
-          params: { dept: "form://expense/dept" }
-          refresh_on: [dept]
-      total: { type: computed, expr: "sheet://Spend!B2" }
-    validate:
-      - { expr: "=amount > 0", message: "Amount must be positive" }
-    on_commit: "script:after_commit"
-    publish: [receipt]
-    review: false
-```
-
-**Field keys (all types):** `type label required unique default placeholder help readonly sealed visible_when mask min max pattern bind provenance column store`.
-
-**Type-specific keys:**
-
-| Type | Keys |
-|---|---|
-| `text memo` | `mask pattern max_len` (`#`=digit, `A`=letter, `?`=alnum) |
-| `int decimal money` | `min max precision` |
-| `measure` | `unit` (unit-checked) |
-| `date time datetime` | `min max` (expressions allowed) |
-| `radio combo check_group` | `options` **or** `source` |
-| `slider` | `min max step` |
-| `signature photo file blob` | `purpose max_bytes` |
-| `barcode` | `symbologies` |
-| `computed` | `expr` (never stored) |
-| `ref` | `references display_field` |
-
-`store: false` marks transient fields. `source` queries re-run when any `refresh_on` field changes — this is dynamic filtering for combos, radios, and check groups.
-
-### 6.12 `flows`
-
-```yaml
-flows:
-  - name: intake
-    kind: wizard              # wizard | checklist | pipeline
-    state_table: flow_state
-    steps:
-      - { id: identity, form: demographics }
-      - { id: injury,   form: injury_detail, when: "form://incident/injury = TRUE" }
-      - { id: photos,   component: photos }
-      - { id: review,   form: review_submit, review: true }
-    branch: [ { when: "sheet://Triage!B2 = TRUE", goto: urgent } ]
-    on_complete: "plugin:claims.file"
-```
-
-Steps reference a `form`, a composed `component`, or a `script`. State persists in `state_table`, so long sessions survive restarts.
-
-### 6.13 `devices`
-
-```yaml
-devices:
-  - { class: scale, bind: "form://vitals/weight", transport: serial, manual_override: true }
-  - { class: camera, id: doc_cam, transport: usb, purpose: documents }
-  - { class: card_reader, id: terminal, transport: hid, bind: "component://pay/token" }
-```
-
-| Key | Notes |
-|---|---|
-| `class` | Pack-provided token; embedded set in [Appendix C](#appendix-c-device-classes) |
-| `id` | Disambiguates multiple devices of one class |
-| `bind` | `form://…` or `component://id/slot` |
-| `transport` | `hid serial usb ble network camera mic system` |
-| `driver` | Override the pack default |
-| `sample_hz` | Streaming devices |
-| `manual_override` | Default `true` |
-| `provenance` | Default `true` — records `{value, source, ts, operator}` |
-
-### 6.14 `verify`
-
-```yaml
-verify:
-  - name: vin_ocr
-    channel: "ai://ocr(doc_cam)"
-    field: "form://policy_lookup/vin"
-    comparator: exact         # exact | fuzzy | regex | range | sheet
-    tolerance: 0.9            # for fuzzy
-    policy: confirm           # flag | confirm | block
-    auto_write: false         # locked default
-    audit: true
-    controls: [checks]
-```
-
-`flag` marks the field, `confirm` requires operator resolution, `block` prevents commit. Every mismatch and resolution is audited. **`auto_write` defaults to false and should stay false for human-entered data.**
-
-### 6.15 `displays`
-
-```yaml
-displays:
-  profiles:
-    operator: { output: hdmi-0, role: operator }
-    panel:    { output: integrated, role: operator, compact: true }
-    customer: { output: hdmi-1, role: audience, distance_m: 2.5, size_in: 32 }
-  projections:
-    - { profile: customer, view: intake/review, style: tv_large,
-        filter: current_record_only, interactive: false, transport: local }
-```
-
-Profiles: `output`, `role: operator|audience|supervisor`, `distance_m`, `size_in`, `dpi`, `compact`. Projections: `view`, `style`, `filter` (`current_record_only` or an expression), `interactive`, `transport: local|cppux_binary`.
-
-### 6.16 `sheet`
-
-```yaml
-sheet:
-  name: Quote
-  engine: calc
-  inputs:                                   # scopes bare names in formulas
-    base_rate: "form://quote_inputs/base_rate"
-  ranges:
-    Policies: container.table("policies")
-    AtRisk:   Policies.where("claims_3y >= 2")
-    ByRegion:
-      query: container.query("SELECT region, SUM(premium) FROM policies GROUP BY region")
-      controls: [chart.series]
-  cells:
-    B2: "=base_rate * territory_factor"
-    B3: { formula: "=IF(claims_3y >= 2, B2 * 1.25, B2)", controls: [quote.premium] }
-  computed_columns:
-    policies.risk_score: "=IF(claims_3y >= 2, 1.5, 1.0)"
-  functions: [SUM, AVG, COUNT, IF, PMT]
-  sets: [region, quarter]
-  recalc: on_commit                         # auto | on_commit | batch | manual
-  advisor: inherit
-  server: { lower: auto, refresh: "*/15 * * * *" }   # auto|procedures|views|handlers|off
-```
-
-See [§12](#12-the-sheet-directed-data-engine).
-
-### 6.17 `publish`
-
-```yaml
-publish:
-  views:
-    - { name: receipt, format: xhtml, kind: receipt, source: orders, trigger: on_commit }
-    - { name: monthly, format: xslt, source: ByRegion }
-    - { name: flyer, format: xhtml, kind: form_print, source: listings,
-        template: templates/flyer.xhtml }
-```
-
-`format: xhtml xslt html json csv xml` · `kind: report receipt label form_print review export` · `trigger: manual on_commit schedule` (+ `schedule` cron) · `columns`, `template`, `transform`.
-
-### 6.18 `live`
-
-```yaml
-live: { enabled: true, transport: cppux_binary, port: 9092, rate_hz: 30,
-        inputs: [sensor_a], outputs: [display_state], backpressure: drop_oldest }
-```
-
-`backpressure: drop_oldest | block | latest`.
-
-### 6.19 `security`
+### 7.3 Security policy
 
 ```yaml
 security:
   require_auth: true
-  auth: { provider: oidc, roles: [agent, adjuster, admin] }   # local | oidc | pam
+  auth: { provider: oidc, roles: [agent, adjuster, admin] }
   allow_clipboard_read: false
   allow_clipboard_write: true
   document: { copy: allow, cut: allow, paste: allow, print: audit,
-              watermark: true, drm: false }                   # allow | deny | audit
+              watermark: true, drm: false }
   encryption: { at_rest: true, in_transit: true, cipher_component: genetic_cipher }
   audit: { enabled: true, append_only: true, sink: audit_log }
-  privacy: { consent_field: "form://review/consent", retention: "P7Y",
-             redact_on_projection: true }
+  privacy:
+    consent_field: "form://review/consent"
+    retention: "P7Y"
+    redact_on_projection: true
 ```
 
-### 6.20 `search` and `ai`
+---
 
-```yaml
-search: { enabled: true, index_backend: local, fuzzy: true, sources: [documents] }
-ai:
-  enabled: true
-  provider: hybrid            # local | cloud | hybrid
-  scope: current_dataset
-  capabilities: [summarize, rewrite, suggest, compare, classify, stt, ocr]
-  channels:
-    customer: { source: "device://mic/customer_mic", capability: stt, on_device: true }
-    clerk:    { source: "device://mic/clerk_mic", capability: suggest }
-```
+## 8. Artifacts & Deployment
 
-### 6.21 `sync`
+### 8.1 The two primary artifacts
 
-```yaml
-sync:
-  enabled: true
-  provider: gen_sync          # s3 | webdav | gen_sync | postgres | rest
-  endpoint: "https://central.example/gen"
-  mode: bidirectional         # bidirectional | push | pull
-  conflict_resolution: policy # ask_user | policy | server_wins | client_wins
-  policy: { observations: append_only, customers: clerk_wins }
-  schedule: "*/5 * * * *"
-  outbox: true
-```
+| | `application_image` | `cppux_backend` |
+|---|---|---|
+| **What** | Self-contained native app, cppux linked for the selected OS | Headless core; cppux is the presentation tier |
+| **Presentation** | In-process render | `cppux/v2` binary stream + gen_webserver mount |
+| **Data posture** | Local-first + optional sync | Central store; thin frontends |
+| **Sheet lowers to** | MapDB index keys · SQLite indexes · incremental aggregates | SQL views · stored procedures · handler tables |
+| **Packaging** | `portable appimage msi app_bundle appliance` | Service bundle + web definition |
 
-### 6.22 `stream`
+### 8.2 Other artifacts
 
-```yaml
-stream: { enabled: true, port: 9091, protocol: cppux/v2, compression: zstd,
-          title: "My App", web_script: scripts/web.ps, web_mount: /app }
-```
+- `cppux_plugin` — in-process component for a host desktop
+- `glob_component` — sealed component via gcgen
+- `binary_stream` — cppux/v2 streaming output
+- `web_component` — gen_webserver handler
 
-### 6.23 `build`
+### 8.3 Build configuration
 
 ```yaml
 build:
@@ -735,388 +511,191 @@ build:
       host: cppux/v2
       serve: gen_webserver
       surface: [uxdom, styles, icons]
-    - { kind: cppux_plugin }
-    - { kind: glob_component }
-    - { kind: binary_stream }
-    - { kind: web_component }
 ```
+
+### 8.4 OS retargeting
+
+Uses the cppux single application header with compile flags only. One generated source set; `target`/`compiler` select flags and the cppux device/font backend. The cxx host registry is identical across OSes.
+
+### 8.5 Appliance payloads
+
+`package: appliance` emits a payload manifest consumable by gen_desktop/gen_kernel for OS-image inclusion.
 
 ---
 
-## 7. cxx scripting
+## 9. CLI Reference
 
-### 7.1 Language shape
+### 9.1 Commands
 
-CXScript is Python-like with typed `def` contracts. Capabilities enter only through `import`:
-
-```python
-from "lib:cppux-netinfo" import netinfo:
-    def networks() -> array
-    def connect(ssid: str, key: str) -> bool callback done(ok, err)
+```
+gen_application.py <command> [options]
 ```
 
-Both AOT and VM resolve imports through the same host registry; both sides verify against the same `.cxmanifest` (ABI version, signatures, symbols, contract).
-
-### 7.2 Gen-time API (`lib:gen`) — build sandbox
-
-```python
-from "lib:gen" import gen
-
-def generate():
-    spec = gen.spec                 # parsed application.yaml
-    cfg  = gen.config               # this component's config
-    gen.icon("save")                # validated Material lookup
-    gen.emit("ui/panel.cpp", f"...{interpolation}...")
-    gen.emit_yaml("plugins/x.yaml", {...})
-    gen.diag("A310", "range has no index hint", level="warn")
-```
-
-Sandbox: only `gen.*` natives — no device, network, or clock. Emission is deterministic and cached by `(spec_hash, pack_hash)`.
-
-### 7.3 Literals
-
-| Literal | Lowers to |
+| Command | Purpose |
 |---|---|
-| `form:` | UXDOM form + columns/constraints + validation + bindings |
-| `sheet:` | ranges/cells/lineage; advisor input; server lowering |
-| `uxdom:` | DOM builder calls → `.uxd` + widget tree |
-| `style:` | `.cxs` rules |
-| `on <event> as x:` | event/stream handler |
-| `requires` | capability declaration |
-| measure literals | `72.5 kg`, `120 mmHg` — unit-checked |
-| `bind` | two-way wiring across UXDOM ↔ container ↔ sheet ↔ device |
-
-### 7.4 Runtime modules
-
-| Module | Purpose |
-|---|---|
-| `lib:gen-container` | `query execute read_* write_* refresh uuid max transform transaction` |
-| `lib:gen-sheet` | `cell range eval recalc recalc_on_commit` |
-| `lib:gen-session` | `get set push pop` |
-| `lib:gen-sec` | `vault.unlock/lock`, `elevate`, guards |
-| `lib:gen-ai` | `complete stt ocr compare classify` |
-| `lib:gen-sync` | `push pull resolve_conflict` |
-| `lib:cppux-uxdom` | `show dialog prompt confirm choice selection current playhead` |
-| `lib:cppux-display` | `publish` (projection via `publish_surface`) |
-
-System modules: see [§10](#10-system-components-and-virtual-tables).
-
-### 7.5 The `.ps` lane
-
-`.ps` compiles to `.cxb` and runs in the embedded VM. Use it for hot-loadable logic and gen_webserver page components:
-
-```python
-from "lib:gen-sheet" import sheet
-from "lib:gen-container" import container
-
-def on_key(key):
-    expr = session.get("calc/expr") or ""
-    if key == "=":
-        value = sheet.eval(expr)
-        container.write_tape(container.uuid(), { "line": f"{expr} = {value}" })
-    else:
-        session.set("calc/expr", expr + key)
-    sheet.recalc("Calc")
-```
-
-**Rule of thumb:** real-time paths (audio callbacks, device sampling) use `aot`; UI logic, user extensions, and web pages use `vm`/`.ps`; production apps use `hybrid`.
-
----
-
-## 8. UXDOM and stylesheets
-
-### 8.1 Documents
-
-Retained-mode XML (`.uxd`). Nodes map to cppux widgets or pack components. Bindings appear as attributes derived from the wiring map:
-
-```xml
-<window title="Notes" theme="modern">
-  <toolbar style="minimal">
-    <group name="file">
-      <item id="save" icon="save" action="component:editor.save"
-            enabled_when="component://editor/dirty = true"/>
-    </group>
-  </toolbar>
-  <list_view id="docs" slot="sidebar"
-      bind:items="container://documents"
-      bind:label="container://documents/title"
-      on:select="set:session://current/document_id=$row.id"/>
-  <text_editor id="editor" slot="main"
-      bind:title="container://documents/title"
-      bind:content="container://documents/content"/>
-  <statusbar><label bind:text="component://editor/word_count"/></statusbar>
-</window>
-```
-
-The same document renders natively (image), streams over `cppux/v2` (backend), and transforms via XSLT to XHTML (publish/web).
-
-### 8.2 Stylesheets (`.cxs`)
-
-```css
-:root { --accent: #4A90D9; --danger: #C0392B; --font-body: 12pt; }
-field { font: var(--font-body); padding: 8px; }
-field:invalid { border: 2px solid var(--danger); }
-field[readonly] { opacity: 0.7; }
-
-@display(role == audience, distance >= 2m) {
-  field label { font-size: 28pt; }
-  field value { font-size: 34pt; }
-  toolbar, sidebar { visibility: hidden; }
-}
-@display(compact) { form { columns: 1; } }
-```
-
-Selectors: type, `#id`, `.class`, `[attr]`, states `:focus :invalid :readonly :disabled`. `@display` queries resolve per projection profile.
-
----
-
-## 9. Packs and components
-
-### 9.1 Layout
-
-```
-packs/<id>/
-  pack.yaml
-  apps/<kind>/{template.cxx | template.yaml}
-  components/<ref>/{component.yaml, component.cxx, default.cxs}
-  features/<ref>/{feature.yaml, feature.cxx}
-```
-
-### 9.2 `pack.yaml`
-
-```yaml
-id: os_suite
-version: 1.0.0
-abi: genpack/v1
-provides: [learning.dict, media.video, music.daw, fs.read, pkg.read]
-requires: [core]
-```
-
-### 9.3 `component.yaml`
-
-```yaml
-category: editor
-kind: shell                  # shell | plugin
-slots:
-  content: { dir: inout, type: blob, default: true, required: true }
-methods: [new, open, save]
-events:
-  commit: { payload: [rec] }
-config_schema:
-  spell_check: { type: bool, default: false }
-requires: []
-```
-
-### 9.4 Verification
-
-`pack verify PATH` checks the manifest ABI, runs `cxx check` on every component script, and validates the capability graph. Load-time verification uses `.cxmanifest` on both producer and consumer.
-
----
-
-## 10. System components and virtual tables
-
-### 10.1 Module catalog
-
-| Module | Provides |
-|---|---|
-| `lib:cppux-fs` | `list stat read write copy move rename mkdir trash pick_file pick_dir open_with home parent` |
-| `lib:cppux-pkg` | `installed available sync_indexes install remove upgrade upgradable verify_signature verify_installed launch` |
-| `lib:cppux-sysinfo` | `os arch memory disk mounts` |
-| `lib:cppux-http` | `get_json post_json download` |
-| `lib:cppux-media` | `probe thumbnail transcode` |
-| `lib:cppux-mail` | `fetch send attach` |
-| `lib:cppux-midi` | `ports clock_start clock_stop all_notes_off send` |
-| `lib:cppux-audio` | `set_tempo set_swing play stop record_arm capture_midi launch metronome reload_clip` |
-| `lib:cppux-render` | `submit submit_audio status` |
-| `lib:cppux-dict` | `define speak` |
-| `lib:cppux-corpus` | `zim_reader article lookup` |
-
-### 10.2 Virtual tables
-
-A table may be sourced from a system module instead of a database file:
-
-```yaml
-files:
-  source: { component: "lib:cppux-fs", kind: directory_listing,
-            params: { path: "session://current/dir", hidden: "session://view/hidden" },
-            refresh: on_demand }
-  current: { key: "session://current/file_id", set_by: files.select }
-  controls: [files]
-  columns:
-    - { name: name, type: text, controls: [files.label] }
-    - { name: size, type: bigint }
-```
-
-Columns and consumer declarations work identically to stored tables. Reads go through the module; **mutations go through cxx scripts** followed by `container.refresh("<table>")`, which re-queries the provider and pushes change events to bound controls.
-
----
-
-## 11. The vault
-
-### 11.1 Model
-
-The vault is an envelope around the data layer, not a separate store. Declare it once, mark columns `sealed: true`, and the generator routes those columns through `genetic_cipher` with a `gcgen`-sealed key.
-
-| Key | Values / meaning |
-|---|---|
-| `cipher_component` | Crypto provider (`genetic_cipher`) |
-| `algorithm` | `AES-256-GCM` (CNSA 2.0) |
-| `hash` | `SHA-384` / `SHA-512` |
-| `key_wrap` | `ML-KEM-1024` post-quantum encapsulation |
-| `key.provider` | `gcgen` |
-| `key.seal` | Path to the sealed key blob |
-| `key.unlock` | `passphrase` \| `keyfile` \| `oidc` |
-| `key.rotation` | ISO-8601 duration (`P90D`) |
-| `scope.tables` / `scope.columns` | Envelope coverage |
-| `at_rest` / `in_transit` | Envelope behavior |
-| `zeroize_on_lock` | Wipe session keys on lock |
-
-### 11.2 Semantics
-
-- Plaintext exists only inside an authenticated, unlocked session.
-- Writes re-encrypt inside the same transaction.
-- The sheet computes over plaintext in-session; derived columns are sealed if marked.
-- Audience projections redact sealed fields by construction (`privacy.redact_on_projection`).
-- `glob_component` artifacts are sealed for redistribution.
-
-### 11.3 Lock/unlock
-
-```python
-from "lib:gen-sec" import vault
-def unlock():
-    vault.unlock(passphrase=prompt("Vault passphrase"))
-def lock():
-    vault.lock()          # zeroizes session keys if configured
-```
-
----
-
-## 12. The sheet-directed data engine
-
-### 12.1 Dynamic ranges
-
-Ranges are named queries with dynamic extent — they grow and shrink with the table. Reference columns as `Range[col]`, never fixed cell spans.
-
-### 12.2 Inputs
-
-Formulas never guess scope. Bare identifiers resolve through `inputs:`:
-
-```yaml
-inputs: { amount: "form://loan_terms/amount", rate: "form://loan_terms/rate" }
-cells:  { B2: "=PMT(rate/12, term_years*12, -amount)" }
-```
-
-### 12.3 Lineage → physical design
-
-The analyzer extracts cell → range → column/filter/aggregate dependencies and writes `sheet/lineage.json`. The advisor turns that into `sheet/advisor.json`:
-
-| Lineage fact | Generated artifact |
-|---|---|
-| Range filters on `status`, `ts` | SQLite covering index; **MapDB `Keys...` selection** for `GenContainer<T, Keys...>` |
-| `SUM/AVG/COUNT` over a hot range | Incrementally maintained aggregate (delta on write) |
-| Per-row computed column | AOT computed column or trigger-maintained column |
-| Rarely referenced column | Excluded from hot cache under `data.memory` budget |
-
-`advisor.mode: auto` applies these to the emitted data definition; `suggest` emits recommendations only.
-
-### 12.4 Server lowering
-
-The same model compiles for server backends:
-
-- aggregate cells → SQL views / materialized views (`refresh` schedule)
-- procedural blocks → stored procedures
-- handler blocks → CXScript handlers stored in GenContainer tables (gen_webserver)
-- `publish` views format those views via XSLT
-
-### 12.5 Transactions and round-trip
-
-`recalc: on_commit` runs inside the write transaction — no torn reads. Editing the live sheet in `spreadsheet_editor` parses back into the model, lints, and regenerates indexes/procedures as a diffed migration.
-
----
-
-## 13. Artifacts and deployment
-
-| | `application_image` | `cppux_backend` |
+| `build DEFINITION` | Validate, capability-check, emit, optionally compile |
+| `lint DEFINITION...` | Validate only |
+| `grants DEFINITION` | Print the resolved grant set + what the `.ps` actually uses |
+| `sandbox DEFINITION` | Print the effective OS sandbox profile |
+| `wires DEFINITION` | Print the wiring diagram (tables, displays, transforms) |
+| `template` | List or emit a starter definition |
+| `components` / `icons` / `schema` | Registries and annotated schema |
+| `pack` | `list` · `install` |
+| `ps` | `compile FILE [--mode aot\|vm]` · `check FILE --yaml GRANTS` |
+| `migrate` | Lift a `genapp/v2` spec to `genapp/v3` |
+
+### 9.2 `build` options
+
+| Option | Default | Meaning |
 |---|---|---|
-| Contains | Executable + UXDOM/styles/assets + embedded `.cxb` + data layer + sealed components | Service binary + surface assets published as data |
-| Presentation | In-process cppux render | `publish_surface` → `cppux/v2` stream; gen_webserver mount |
-| Data posture | Local-first + optional sync | Central container; thin frontends |
-| Sheet lowering | Local physical design | Procedures / views / handler tables |
-| Packaging | `portable appimage msi app_bundle appliance` | Service bundle + web definition |
+| `-o, --out DIR` | `gen/<name>` | Output directory |
+| `--dry-run` | off | Validate and plan; no writes, no tool invocation |
+| `--compile` | off | Build artifacts through the sibling toolchain |
+| `--artifact KIND` | all declared | Select artifact kind(s); repeatable |
+| `--mode MODE` | per source | Override `aot\|vm\|hybrid` |
+| `--gdc PATH` | `$PATH` | Path to `gen_data_component.py` |
+| `--gcgen PATH` | `$PATH` | Path to `gcgen` |
+| `--gen-desktop PATH` | `$PATH` | Path to the cxx/ps processor |
+| `--jobs N` | CPU count | Parallel compile jobs |
+| `--no-cache` | off | Bypass the emission cache |
+| `--strict` | off | Treat warnings as errors |
+| `--report FMT` | `text` | `text` \| `json` diagnostics |
 
-Also: `cppux_plugin` (in-process component), `glob_component` (sealed), `binary_stream`, `web_component`.
+### 9.3 Exit codes
 
-**OS retargeting** uses the cppux single application header with compile flags only. One generated source set; `target`/`compiler` select flags and the cppux device/font backend. The cxx host registry is identical across OSes.
-
-**`package: appliance`** emits a payload manifest consumable by gen_desktop/gen_kernel for OS-image inclusion.
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Validation failed |
+| 2 | Usage error |
+| 4 | Build/compile failed |
+| 6 | Emission failed |
+| 10 | Missing dependency |
+| 11 | Pack resolution failed |
 
 ---
 
-## 14. Worked examples
+## 10. Complete YAML Schema
 
-### 14.1 Gallery
+### 10.1 `metadata`
 
-| Tier | Application | Demonstrates |
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `name` | string | — | **Required.** `[a-z][a-z0-9_]{0,63}`; used for namespaces, paths, artifacts |
+| `version` | semver | `1.0.0` | |
+| `category` | token | `productivity` | Open lowercase token. Recommended: `office media productivity utility community commerce reading creative information finance insurance realestate foodservice` |
+| `description` | string | `""` | |
+| `author` | string | `""` | |
+| `license` | string | `MIT` | |
+| `icon` | icon id | — | Validated against the Material registry |
+
+### 10.2 `window` (inside `.ps` `app:`)
+
+| Key | Default | Notes |
 |---|---|---|
-| Simple | `notes` | Currency, slot wiring, dirty-state toolbar |
-| Simple | `tip_calc` | Sheet-only, memory backend, computed fields |
-| Variant | `notes_db` | Backend swap, relations, indexes, advisor |
-| Variant | `notes_vault` | Vault envelope, sealed columns, lock/unlock |
-| Variant | `notes_calc` | Computed columns, aggregates, calc plugin |
-| Medium | `expense_tracker` | Cascading combos, sheet indexes, reporting, sync |
-| Complex | `guardline_auto` | Insurance: FNOL wizard, quoting, OCR verify, desk projection |
-| Complex | `meridian_lending` | Lending: DTI/LTV/PMT, income verify, e-sign, nightly procedures |
-| Complex | `harbor_realty` | Real estate: live CMA, MLS sync, flyers, TV gallery |
-| Complex | `quickbite_kiosk` | Kiosk: POS, sheet totals, kitchen projection, tokenized payment |
-| OS | `file_explorer` | Virtual tables over `lib:cppux-fs`, embedded cxx file ops |
-| OS | `app_manager` | `lib:cppux-pkg`, elevation, signature verify, install wizard |
-| Suite | dictionary · encyclopedia · ai_assistant · web_search · calculator · sheets · mail · contacts · photos · video_maker · daw | `packs/os_suite` |
+| `title` | app name | |
+| `width` / `height` | 1280 / 800 | Initial size, px |
+| `min_width` / `min_height` | 640 / 480 | |
+| `resizable` | `true` | Kiosks set `false` |
+| `theme` | `modern` | `modern classic minimal dark`; sets stylesheet variables |
+| `accent_color` | `#FF6B1A` | Becomes `var(--accent)` |
 
-Full definitions live in `examples/`; the four complex walkthroughs and the OS suite are in the README.
-
-### 14.2 `notes` — minimal
+### 10.3 `data`
 
 ```yaml
-apiVersion: genapp/v2
-kind: application
-metadata: { name: notes, category: office }
-window: { title: "Notes", theme: modern }
-layout:
-  toolbar:
-    style: minimal
-    groups:
-      - name: file
-        items:
-          - { id: new,  icon: note_add, action: "component:editor.new" }
-          - { id: save, icon: save,     action: "component:editor.save",
-              enabled_when: "component://editor/dirty = true" }
-          - { id: find, icon: search,   action: "component:finder.open" }
-  statusbar:
-    items: [ { type: label, bind: { text: "component://editor/word_count" } } ]
-components:
-  - { id: docs,   ref: list_view,    slot: sidebar }
-  - { id: editor, ref: text_editor,  slot: main, config: { spell_check: true } }
-  - { id: finder, ref: search_panel, slot: dialog }
 data:
-  backend: mapdb
-  path: /var/lib/lowl/notes/
-  schema:
-    tables:
-      documents:
-        current: { key: "session://current/document_id", set_by: docs.select }
-        controls: [docs, { id: finder, filter: "title LIKE ${query}" }]
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: title, type: text, controls: [editor.title, docs.label] }
-          - { name: content, type: blob, control: editor }
-          - { name: updated_at, type: datetime, default: "now()" }
-search: { enabled: true, sources: [documents] }
-build: { artifacts: [ { kind: application_image, target: linux, compiler: gcc } ] }
+  - name: documents
+    backend: mapdb              # mapdb|sqlite|postgresql|mysql|memory|csv|json|xml|yaml|ini|file
+    path: "$STATE/app/"
+    access: readwrite           # read | readwrite
+    columns:
+      - { name: id, type: uuid, primary_key: true }
+      - { name: title, type: text, access: readwrite, controls: [editor.title] }
+      - { name: content, type: blob, access: readwrite, sealed: true, control: editor }
+    indexes: [ { columns: [updated_at] } ]
 ```
 
-### 14.3 `notes_vault` — the same app, encrypted
+**Column types:** `uuid text memo blob int bigint decimal real money bool date time datetime json measure enum ref`.
 
-Only `vault:`, `sealed:`, `security:`, and two scripts differ:
+**Column flags:** `primary_key required unique default sealed check unit values references control controls`.
+
+**Index keys:** `name columns unique covering kind` (`kind: hash_keys` for MapDB).
+
+**Memory:** `budget_bytes` (accepts `MiB`/`GiB`), `cache_rows`, `eviction: lru|lfu|fifo`, `on_overflow: spill|evict|error`.
+
+**Advisor:** `auto` applies derived indexes to the emitted data definition; `suggest` writes recommendations only; `off` disables.
+
+**Virtual tables:** `source.component` names a cppux system module; `kind` selects the provider view; `params` may contain binding URIs; `refresh: on_demand|periodic|on_event`. Mutations go through cxx scripts followed by `container.refresh("<table>")`.
+
+### 10.4 `components`
+
+```yaml
+components:
+  allow:
+    - { ref: text_editor, slots: [title, content, dirty, word_count] }
+    - { ref: list_view }
+  deny: [code_editor, file_explorer]
+```
+
+### 10.5 `devices`
+
+```yaml
+devices:
+  - { class: scale, id: bench, transport: serial, access: read, purpose: measurement }
+  - { class: card_reader, id: terminal, transport: hid, access: read, purpose: payment }
+```
+
+**Device classes:** `scale bp lidar laser_measure camera mic barcode_scanner card_reader scanner signature caliper gps printer midi_controller`.
+
+### 10.6 `render`
+
+```yaml
+render:
+  backends: [vector, glyph, blit]
+  functions: [path, fill, text_run, clip]
+  gpu: false
+  fonts: embedded
+  max_surface: { width: 1920, height: 1920 }
+  frame_budget_ms: 16
+```
+
+**Backends:** `canvas vector glyph blit gpu raytrace`.
+
+### 10.7 `io`
+
+```yaml
+io:
+  input: [keyboard, pointer, touch]
+  output:
+    displays: [hdmi-0, hdmi-1]
+    audio: { channels: 2, sample_rate: 48000, latency_ms: 12 }
+    haptics: { devices: [pad0], max_intensity: 0.8, max_duration_ms: 250 }
+    print: { device: receipt, width_mm: 80 }
+```
+
+### 10.8 `sandbox`
+
+```yaml
+sandbox:
+  profile: strict                # strict | standard | permissive
+  dirs:
+    read: ["$STATE/app", "/usr/share/lowl/assets"]
+    write: ["$STATE/app"]
+    deny: ["$HOME/.ssh", "$HOME/.gnupg"]
+  memory: { budget_bytes: 128MiB, stack: 8MiB, gc: bounded }
+  cpu: { quota_ms_per_frame: 8, background: throttled }
+  net:
+    egress: ["https://sync.example/gen"]
+    ingress: []
+  api:
+    allow: ["lib:gen-container", "lib:gen-session", "lib:cppux-uxdom"]
+    functions:
+      container: [query, uuid, read_documents, write_documents]
+  ipc: { channels: ["cppux/v2"], max_message: 4MiB }
+  time: { wall_clock: true, monotonic: true, timers: 8 }
+```
+
+### 10.9 `vault`
 
 ```yaml
 vault:
@@ -1125,78 +704,327 @@ vault:
   algorithm: AES-256-GCM
   hash: SHA-384
   key_wrap: ML-KEM-1024
-  key: { provider: gcgen, seal: vault/notes.key, unlock: passphrase, rotation: "P90D" }
-  scope: { tables: [documents], columns: [title, content] }
+  key:
+    provider: gcgen
+    seal: "$STATE/app/vault.key"
+    unlock: passphrase
+    rotation: "P90D"
+  scope: { tables: [documents], columns: [content] }
   at_rest: true
+  in_transit: true
   zeroize_on_lock: true
-data:
-  schema:
-    tables:
-      documents:
-        columns:
-          - { name: title,   type: text, sealed: true, controls: [editor.title, docs.label] }
-          - { name: content, type: blob, sealed: true, control: editor }
-security:
-  require_auth: true
-  audit: { enabled: true, append_only: true, sink: audit_log }
-  document: { copy: audit, print: deny, watermark: true }
 ```
 
-### 14.4 `notes_calc` — adding calculation
+### 10.10 `security`
+
+```yaml
+security:
+  require_auth: true
+  auth: { provider: oidc, roles: [agent, adjuster, admin] }
+  allow_clipboard_read: false
+  allow_clipboard_write: true
+  document: { copy: allow, cut: allow, paste: allow, print: audit,
+              watermark: true, drm: false }
+  encryption: { at_rest: true, in_transit: true, cipher_component: genetic_cipher }
+  audit: { enabled: true, append_only: true, sink: audit_log }
+  privacy:
+    consent_field: "form://review/consent"
+    retention: "P7Y"
+    redact_on_projection: true
+```
+
+### 10.11 `sheet`
 
 ```yaml
 sheet:
-  name: Stats
+  name: Quote
+  engine: calc
+  inputs:
+    base_rate: "form://quote_inputs/base_rate"
   ranges:
-    Documents: container.table("documents")
-    Long:      Documents.where("words >= 500")
+    Policies: container.table("policies")
+    AtRisk: Policies.where("claims_3y >= 2")
   cells:
-    B2: "=SUM(Documents[words])"
-    B3: "=AVG(Documents[reading_min])"
-    B4: "=COUNT(Long[id])"
+    B2: "=base_rate * territory_factor"
+    B3: { formula: "=IF(claims_3y >= 2, B2 * 1.25, B2)", controls: [quote.premium] }
   computed_columns:
-    documents.words: "=LEN(content) - LEN(REPLACE(content,' ','')) + 1"
-    documents.reading_min: "=words / 200.0"
-  functions: [SUM, AVG, COUNT, LEN, REPLACE]
-  recalc: on_commit
-plugins: [ { name: calc, kind: calculation } ]
-data: { advisor: { enabled: true, mode: auto } }
+    policies.risk_score: "=IF(claims_3y >= 2, 1.5, 1.0)"
+  functions: [SUM, AVG, COUNT, IF]
+  sets: [region, quarter]
+  recalc: on_commit              # auto | on_commit | batch | manual
+  advisor: inherit
+  server: { lower: auto, refresh: "*/15 * * * *" }
 ```
 
-The advisor sees `Long` filtering on `words` and the aggregates → generates `documents(words)` plus incremental maintenance. **These variants compose**: database + vault + calculation is an encrypted, relational, self-calculating notes app.
+### 10.12 `sync`
 
-### 14.5 Reading a complex wiring diagram
-
-```bash
-python gen_application.py wires examples/guardline_auto.yaml
+```yaml
+sync:
+  enabled: true
+  provider: gen_sync             # s3 | webdav | gen_sync | postgres | rest
+  endpoint: "https://central.example/gen"
+  mode: bidirectional            # bidirectional | push | pull
+  conflict_resolution: policy    # ask_user | policy | server_wins | client_wins
+  policy: { observations: append_only, customers: clerk_wins }
+  schedule: "*/5 * * * *"
+  outbox: true
 ```
 
-```
-table policies  current=session://current/policy_id set_by=policy_form.commit
-  premium -> quote.premium [read]
-  risk_score -> quote.risk [read]
-table claims  current=session://current/claim_id set_by=claims_grid.select
-  rowset -> claims_grid.items
-table claim_docs
-  rowset -> docs.items  filter=claim_id = ${session://current/claim_id}
-  kind -> docs.label [read]
-sheet cell B3 -> quote.premium
+### 10.13 `publish`
+
+```yaml
+publish:
+  views:
+    - { name: receipt, format: xhtml, kind: receipt, source: orders, trigger: on_commit }
+    - { name: monthly, format: xslt, source: ByCategory }
+    - { name: flyer, format: xhtml, kind: form_print, source: listings,
+        template: templates/flyer.xhtml }
 ```
 
-Panels bind at the sheet (live derived values); grids bind at the table (recordsets); forms bind by name (commit paths). Three declaration sites, one rule.
+### 10.14 `search` and `ai`
+
+```yaml
+search: { enabled: true, index_backend: local, fuzzy: true, sources: [documents] }
+
+ai:
+  enabled: true
+  provider: hybrid               # local | cloud | hybrid
+  scope: current_dataset
+  capabilities: [summarize, rewrite, suggest, compare, classify, stt, ocr]
+  channels:
+    customer: { source: "device://mic/customer_mic", capability: stt, on_device: true }
+    clerk: { source: "device://mic/clerk_mic", capability: suggest }
+```
+
+### 10.15 `source`
+
+```yaml
+source:
+  language: ps
+  mode: aot                      # aot | vm | hybrid
+  entry: main
+  inline: |
+    ...the .ps program...
+```
+
+Or shorthand:
+
+```yaml
+source: |
+  ...the .ps program...
+```
+
+### 10.16 `build`
+
+```yaml
+build:
+  artifacts:
+    - kind: application_image
+      target: linux
+      compiler: gcc
+      configuration: Release
+      link: static
+      scripts: hybrid
+      package: portable
+    - kind: cppux_backend
+      host: cppux/v2
+      serve: gen_webserver
+      surface: [uxdom, styles, icons]
+```
 
 ---
 
-## 15. Diagnostics reference
+## 11. `.ps` Language Reference
 
-### 15.1 A0xx — spec and validation
+### 11.1 Language shape
+
+`.ps` is Python-like with typed `def` contracts. Capabilities enter only through `import`:
+
+```python
+from "lib:gen-container" import container
+from "lib:gen-session" import session
+from "lib:cppux-uxdom" import ux
+```
+
+Both AOT and VM resolve imports through the same host registry, verified against `.cxmanifest`.
+
+### 11.2 Blocks
+
+| Block | Purpose |
+|---|---|
+| `strategy:` | Narrows sandbox/memory/api/dirs **within** the YAML ceilings |
+| `app:` | `window` · `toolbar` · `view` · `style` — the interface |
+| `form <name>:` | Fields, validation, commit |
+| `flow <name>:` | Wizards, checklists, pipelines |
+| `on <event>:` / `def <name>():` | Handlers and procedures |
+| `sound:` / `haptic:` | Feedback orchestration |
+| `project: display <out>:` | Secondary-display transform + layout |
+| `render:` | Drawing calls against granted functions |
+
+### 11.3 Strategy
+
+```python
+strategy:
+    memory: { cache_rows: 12000, eviction: lru }
+    dirs: { write: ["$STATE/app"] }
+    api: [container.query, container.uuid, session.get, session.set]
+    preload: [documents]
+```
+
+Strategy may **narrow** grants (request less than the YAML allows) but never **widen** them. Widening is A710.
+
+### 11.4 App block
+
+```python
+app:
+    window: { title: "Notes", theme: modern, width: 1200, height: 800 }
+    toolbar:
+        style: minimal
+        group file:
+            item new { icon: note_add, action: do_new }
+            item save { icon: save, action: do_save, enabled_when: "editor.dirty" }
+    view:
+        sidebar: list_view#docs {
+            items: "container://documents",
+            label: "container://documents/title"
+        }
+        main: text_editor#editor {
+            title: "container://documents/title",
+            content: "container://documents/content"
+        }
+    style:
+        field:invalid { border: 2px solid var(--danger); }
+        .title { font-size: 16pt; }
+```
+
+### 11.5 Forms
+
+```python
+form note:
+    table: documents
+    fields:
+        title: { type: text, required: true }
+        content: { type: memo }
+    validate:
+        - { expr: "=LEN(title) > 0", message: "Title required" }
+```
+
+**Field types:** `text memo int decimal money measure date time datetime bool radio combo check_group slider signature photo file blob barcode computed ref`.
+
+**Field keys:** `type label required unique default placeholder help readonly sealed visible_when mask min max pattern bind provenance column store`.
+
+### 11.6 Flows
+
+```python
+flow order:
+    kind: pipeline               # wizard | checklist | pipeline
+    state_table: orders
+    steps:
+        - { id: mode, form: dine_mode }
+        - { id: browse, component: menu }
+        - { id: pay, component: pay }
+        - { id: receipt, component: receipt, review: true }
+    on_complete: new_order
+```
+
+### 11.7 Events and procedures
+
+```python
+on docs.select(row):
+    session.set("current/document_id", row.id)
+
+def do_save():
+    container.write_documents(session.get("current/document_id"),
+        { title: editor.title, content: editor.content, updated_at: now() })
+
+def main():
+    ux.run()
+```
+
+### 11.8 Sound and haptics
+
+```python
+sound:
+    cue tap { source: "asset://ui/tap.wav", gain: 0.5 }
+    cue paid { source: "asset://ui/paid.wav", gain: 0.75 }
+
+haptic:
+    pulse select { intensity: 0.25, duration_ms: 35 }
+    pulse paid { intensity: 0.6, duration_ms: 120, pattern: [1,0,1] }
+```
+
+### 11.9 Projections
+
+```python
+project:
+    display hdmi-1:
+        view: order/customer
+        interactive: false
+        filter: current_order_only
+        transform:
+            font: receipt_slab
+            scale: 1.6
+            weight: 700
+            palette: cream_ticket
+            accent: "#C2410C"
+            gap: 14px
+            uppercase: true
+        layout:
+            header: { text: "YOUR ORDER", badge: "session://order/number" }
+            list:
+                source: "container://order_lines?filter=order_id=${session://current/order_id}"
+                columns: [qty, name, line_total]
+            footer:
+                total: { anchor: bottom-right, label: "TOTAL", bind: "sheet://Order!B5",
+                         size: 44pt, weight: 900, color: accent }
+```
+
+**Palettes:** `cream_ticket midnight_neon terminal_green sunset_diner paper_receipt`.
+
+### 11.10 Rendering
+
+```python
+render:
+    surface waveform { width: 1200, height: 160 }:
+        clip { rect: [0,0,1200,160] }
+        path { points: audio.peaks(), stroke: var(accent), width: 2 }
+        text_run { at: [8,140], text: session.get("transport/position") }
+```
+
+---
+
+## 12. Worked Examples
+
+### 12.1 Simple — `notes`
+
+A minimal editor. The YAML grants one MapDB source, three components, a strict sandbox, and a vault. The `.ps` builds the whole interface. The program imports only three modules, calls only the granted functions, and writes only inside the granted directory.
+
+[See README.md for full example]
+
+### 12.2 Medium — `expense_tracker`
+
+Two related tables, a data-entry form with a dynamic category combo and validation, a sheet that computes monthly totals, a chart bound to a range, a secondary display projection with its own transform, plus publishing, sync, and a receipt camera.
+
+[See README.md for full example]
+
+### 12.3 Complex — `quickbite_pos`
+
+A grid of images, food names, and prices from GenContainer; a condensed ticket the cashier rings by touch; a secondary display that re-styles the order with a display transform (fonts, colors, spacing) and anchors the total bottom-right.
+
+[See README.md for full example]
+
+---
+
+## 13. Diagnostics Reference
+
+### 13.1 A0xx — spec and validation
 
 | Code | Meaning |
 |---|---|
 | A001 | Definition unreadable or not a mapping |
-| A002 | `apiVersion` must be `genapp/v2` (or `genapp/v1`) |
+| A002 | `apiVersion` must be `genapp/v3` (or `genapp/v2`) |
 | A003 | `kind` must be `application` |
-| A010 | v1 spec migrated (warning) |
+| A010 | v2 spec migrated (warning) |
 | A020 / A021 | Section must be a mapping / list |
 | A030 | `metadata.name` missing or malformed |
 | A031 / A032 | Invalid theme / unknown window icon |
@@ -1212,7 +1040,7 @@ Panels bind at the sheet (live derived values); grids bind at the table (records
 | A059 | Invalid `sheet.recalc` |
 | A090 / A091 | Unknown template / output exists without `--force` |
 
-### 15.2 A1xx — packs
+### 13.2 A1xx — packs
 
 | Code | Meaning |
 |---|---|
@@ -1220,14 +1048,14 @@ Panels bind at the sheet (live derived values); grids bind at the table (records
 | A103 | Pack shadowed, or install target exists without `--force` |
 | A104 | Manifest unreadable or wrong ABI |
 
-### 15.3 A2xx — cxx
+### 13.3 A2xx — `.ps`/cxx execution
 
 | Code | Meaning |
 |---|---|
 | A201 | Template/script cxx execution failed |
-| A204 | cxx processor not found; fallback used or check skipped |
+| A204 | cxx/ps processor not found; fallback used or check skipped |
 
-### 15.4 A3xx — bindings and sheet
+### 13.4 A3xx — bindings
 
 | Code | Meaning |
 |---|---|
@@ -1242,7 +1070,7 @@ Panels bind at the sheet (live derived values); grids bind at the table (records
 | A322 | Writable slot bound to two sources |
 | A323 | `current.set_by` malformed or event not emitted |
 
-### 15.5 A4xx / A5xx / A6xx
+### 13.5 A4xx / A5xx / A6xx
 
 | Code | Meaning |
 |---|---|
@@ -1254,54 +1082,103 @@ Panels bind at the sheet (live derived values); grids bind at the table (records
 | A603 | Invalid compiler |
 | A604 | Tool invocation failed |
 
-`lint --report json` emits `{level, code, message, path}` for machine consumption.
+### 13.6 A7xx — containment
+
+| Code | Meaning |
+|---|---|
+| A701 | Import outside allowlist |
+| A702 | Denied function call |
+| A703 | Disallowed component |
+| A704 | Ungranted slot |
+| A705 | Ungranted binding |
+| A706 | Write to read-only |
+| A707 | Ungranted device |
+| A708 | Ungranted render function |
+| A709 | Ungranted I/O channel |
+| A710 | Strategy widens ceiling |
+| A711 | Directory outside roots |
+| A712 | Network outside egress |
+| A713 | Memory over budget |
+| A714 | Sound/haptic over limits |
 
 ---
 
-## 16. Output structure
+## 14. Output Structure
 
 ```
 gen/<name>/
-  app_manifest.json            # generator, spec hash, pack provenance, capabilities, artifacts, file hashes
+  app_manifest.json            # generator, spec hash, pack provenance, artifacts, file hashes
+  grants.json                  # resolved capability set, hashed
+  sandbox/
+    profile.json               # OS confinement profile (seccomp/landlock/AppContainer)
+    policy.bpf                 # optional eBPF lowering for gen_kernel
   data/<name>_data.yaml        # gen_container definition (advisor-applied)
-  plugins/<plugin>.yaml
-  uxdom/<name>.uxd
-  styles/<name>.cxs
-  ui/<name>_shell.hpp/.cpp     # loader shell: window + dispatch + uxdom.load
-  ui/<name>_icons.json
-  scripts/*.cx *.ps *.cxb *.gen.cpp  scripts/scripts.json
+  plugins/*.yaml
+  uxdom/<name>.uxd             # generated UI document
+  styles/<name>.cxs            # generated stylesheet
+  ui/
+    <name>_shell.hpp/.cpp      # loader shell: window + dispatch + uxdom.load
+    <name>_icons.json
+  app.ps                       # extracted program source
+  app.psb                      # compiled .ps bytecode (vm/hybrid)
+  app.gen.cpp                  # AOT lowering
+  scripts/scripts.json
   forms/<form>.form.yaml
   flows/<flow>.flow.yaml
-  devices/devices.json  verify/verify.json  displays/displays.json
-  sheet/<name>_sheet.yaml  sheet/lineage.json  sheet/advisor.json  sheet/wiring.json
-  publish/*  publish/publish.json
-  live/live.json  security/security.json  search/search.json  search/ai.json  sync/sync.json
-  stream/<name>_stream.yaml  stream/<name>_web.json
-  server/views.sql  server/procedures.sql
+  sheet/
+    <name>_sheet.yaml
+    lineage.json               # cell → range → column/filter/aggregate dependencies
+    advisor.json               # derived indexes, incremental aggregates
+    wiring.json                # binding map
+  devices/devices.json
+  verify/verify.json
+  displays/displays.json
+  publish/
+    publish.json
+    *.xhtml *.xslt *.html *.json *.csv *.xml
+  live/live.json
+  security/security.json
+  vault/vault.json
+  search/
+    search.json
+    ai.json
+  sync/sync.json
+  stream/
+    <name>_stream.yaml
+    <name>_web.json
+  server/
+    views.sql
+    procedures.sql
   build/artifacts.json
-  artifacts/<kind>-<target>/   # CMakeLists, backend definition, compiled output
+  artifacts/
+    application_image-<target>/
+      CMakeLists.txt
+      build/
+    cppux_backend/
+      <name>_backend.yaml
 ```
 
 ---
 
-## 17. Operations
+## 15. Operations & Troubleshooting
 
-### 17.1 Reproducibility
+### 15.1 Reproducibility
 
 `app_manifest.json` records the spec hash, every pack's id/version/path, and a SHA-256 per emitted file. Two builds of the same spec with the same packs produce identical emission. `--no-cache` forces regeneration.
 
-### 17.2 CI recipe
+### 15.2 CI recipe
 
 ```bash
-python gen_application.py pack verify packs/*
 python gen_application.py lint examples/*.yaml --strict --report json > diagnostics.json
-python gen_application.py build examples/notes.yaml -o gen/ --dry-run
-python gen_application.py wires examples/guardline_auto.yaml --report json > wiring.json
+python gen_application.py grants examples/quickbite_pos.yaml
+python gen_application.py sandbox examples/quickbite_pos.yaml
+python gen_application.py wires examples/quickbite_pos.yaml
+python gen_application.py build examples/quickbite_pos.yaml -o gen/ --dry-run
 ```
 
 Gate on exit code 1 (validation), 11 (pack resolution), and any `level: error` in the JSON.
 
-### 17.3 Troubleshooting
+### 15.3 Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
@@ -1311,9 +1188,10 @@ Gate on exit code 1 (validation), 11 (pack resolution), and any `level: error` i
 | A319 on a toolbar action | Target instance not composed | Compose it or retarget the action |
 | A403 on a device | Class provided by a pack not installed | `pack install` the domain pack |
 | A602 at compile | Toolchain or cppux link set missing | Install the toolchain; pass `--gdc/--gen-desktop` |
+| A710 on strategy | Strategy requests more than YAML grants | Narrow the strategy or widen the YAML |
 | Widget shows nothing | Wiring exists but source is a virtual table never refreshed | Call `container.refresh("<table>")` after mutation |
 
-### 17.4 Performance checklist
+### 15.4 Performance checklist
 
 1. Set `data.memory.budget_bytes` realistically; the advisor plans within it.
 2. Prefer `recalc: on_commit` over `auto` for write-heavy apps.
@@ -1323,16 +1201,37 @@ Gate on exit code 1 (validation), 11 (pack resolution), and any `level: error` i
 
 ---
 
-## 18. Compatibility
+## 16. Compatibility & Migration
 
-- `gen_application 2.0.0` implements `genapp/v2`.
-- `genapp/v1` specs build unchanged with an A010 migration warning: `formulas` → `sheet`, flat `build` → one `application_image` artifact, `build.output` entries mapped to artifact kinds.
-- Packs declare `abi: genpack/v1`; cxx components verify against `.cxmanifest` ABI 2 at load.
-- The embedded core pack is always present; external packs shadow it by `(kind, name)`.
+### 16.1 Version history
+
+- **`genapp/v3`** (current): YAML grants + `.ps` program, capability containment, data-anchored binding.
+- **`genapp/v2`**: Unified YAML with inline behavior, port-based binding.
+- **`genapp/v1`**: Original schema with formulas/plugins/layout sections.
+
+### 16.2 v2 → v3 migration
+
+```bash
+python gen_application.py migrate v2_spec.yaml -o v3_spec.yaml
+```
+
+The migrator synthesizes a v3 envelope from v2 sections and lifts inline behavior into the `.ps` program. The result is a working v3 spec that is **tighter** than the original, because the grant set is now explicit.
+
+### 16.3 v1 → v3 migration
+
+```bash
+python gen_application.py migrate v1_spec.yaml -o v3_spec.yaml
+```
+
+Goes through v2 as an intermediate. Review the synthesized `.ps` and grants carefully.
+
+### 16.4 Pack compatibility
+
+Packs declare `abi: genpack/v1`; cxx components verify against `.cxmanifest` ABI 2 at load. The embedded core pack is always present; external packs shadow it by `(kind, name)`.
 
 ---
 
-## 19. Appendices
+## 17. Appendices
 
 ### Appendix A — Core slot contracts
 
@@ -1348,14 +1247,15 @@ Gate on exit code 1 (validation), 11 (pack resolution), and any `level: error` i
 | `form_view` | — (form via `config`) | — | `commit($rec)` |
 | `chart_view` / `graph_renderer` | `series` (in, recordset) | — | — |
 | `map_view` | `items` (in, recordset) | — | `select($row)` |
-| `product_grid` | `items` (in, recordset) | `label` (in, text) | `select($row)` |
-| `cart_view` | `items` (in, recordset) | — | `select($row)`, `remove($row)` |
-| `payment_panel` | `amount` (in, money) | `token` (inout, text, required) | `captured($rec)` |
+| `product_grid` | `items` (in, recordset) | `image` (in, blob), `label` (in, text), `price` (in, money) | `select($row)`, `tap($row)` |
+| `cart_view` | `items` (in, recordset) | `count` (out, int) | `select($row)`, `tap($row)`, `inc($row)`, `dec($row)`, `void($row)`, `reorder($from, $to)` |
+| `payment_panel` | `amount` (in, money) | `token` (inout, text, required) | `captured($rec)`, `declined($rec)` |
 | `receipt_view` / `book_reader` | `record` (in, record) | — | — |
+| `order_totals` | `due` (in, money, required) | `subtotal` (in, money), `tax` (in, money), `discount` (in, money) | — |
 | `camera_capture` | `input` (in, stream) | `photos` (out, blobset) | `captured($rec)` |
 | `signature_pad` | `signature` (inout, blob, required) | — | `signed($rec)` |
-| `verify_panel` | `flags` (in, recordset) | — | — |
 | `device_panel` | `readings` (in, stream) | — | — |
+| `verify_panel` | `flags` (in, recordset) | — | — |
 
 ### Appendix B — Function library
 
@@ -1366,11 +1266,14 @@ Domain packs may register additional functions; the processor validates every re
 ### Appendix C — Device classes
 
 Embedded: `scale bp lidar laser_measure camera mic barcode_scanner card_reader scanner signature caliper gps printer`.
+
 Pack-provided (e.g. `os_suite`): `midi_controller`, and any domain class implementing the device contract.
 
 ### Appendix D — Icon registry categories
 
-`file · nav · editor · chart · commerce · media · ai · misc`. Inspect with `gen_application.py icons [--search TERM]`. Every `icon:` in a spec is validated against this registry.
+`file · nav · editor · chart · commerce · media · ai · misc`.
+
+Inspect with `gen_application.py icons [--search TERM]`. Every `icon:` in a spec is validated against this registry.
 
 ### Appendix E — Glossary
 
@@ -1384,9 +1287,37 @@ Pack-provided (e.g. `os_suite`): `midi_controller`, and any domain class impleme
 | **Vault** | The encrypted envelope around sealed columns |
 | **Projection** | An audience-scoped, stylesheet-overlaid view of the same UXDOM |
 | **Virtual table** | A table sourced from a cppux system module rather than a database file |
+| **Containment** | The compile-time proof that the program stays within the grants |
+| **Strategy** | The `.ps` block that narrows grants within the YAML ceilings |
+
+### Appendix F — System modules
+
+| Module | Provides |
+|---|---|
+| `lib:gen-container` | `query execute read_* write_* refresh uuid max transform transaction` |
+| `lib:gen-session` | `get set push pop` |
+| `lib:gen-sheet` | `cell range eval recalc recalc_on_commit` |
+| `lib:gen-sec` | `vault.unlock/lock`, `elevate`, guards |
+| `lib:gen-ai` | `complete stt ocr compare classify` |
+| `lib:gen-sync` | `push pull resolve_conflict` |
+| `lib:cppux-uxdom` | `show dialog prompt confirm choice selection current playhead` |
+| `lib:cppux-display` | `publish` (projection via `publish_surface`) |
+| `lib:cppux-audio` | `cue play stop` |
+| `lib:cppux-haptic` | `pulse` |
+| `lib:cppux-fs` | `list stat read write copy move rename mkdir trash pick_file pick_dir home parent` |
+| `lib:cppux-pkg` | `installed available sync_indexes install remove upgrade upgradable verify_signature verify_installed launch` |
+| `lib:cppux-sysinfo` | `os arch memory disk mounts` |
+| `lib:cppux-http` | `get_json post_json download` |
+| `lib:cppux-media` | `probe thumbnail transcode` |
+| `lib:cppux-mail` | `fetch send attach` |
+| `lib:cppux-midi` | `ports clock_start clock_stop all_notes_off send` |
+| `lib:cppux-render` | `submit submit_audio status` |
+| `lib:cppux-dict` | `define speak` |
+| `lib:cppux-corpus` | `zim_reader article lookup` |
+| `lib:cppux-netinfo` | `networks connect` |
 
 ---
 
-*Part of the GenContainer family · © 2026 Anthony Matarazzo · MIT*
+**Part of the GenContainer family · © 2026 Anthony Matarazzo · MIT**
 
-**Sources name their consumers. One definition, every layer, any screen.**
+*YAML grants, `.ps` strategizes. One definition, every layer, any screen.*
