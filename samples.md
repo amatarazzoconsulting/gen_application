@@ -1,1733 +1,1888 @@
+Below are the two requested headline applications (full `genapp/v2` with embedded cxx), then the OS-bundled suite in both **cxx** (native/AOT lane) and **.ps** (VM/web lane).
 
-
-# Ten Worked Examples
-
-**From a scratchpad to a low-code platform.** Each example is a complete `genapp/v1` definition you can `lint` and `build` as-is. They are ordered by complexity; later ones reuse the patterns of earlier ones.
-
-| # | App | Category | New concepts introduced |
-|---|-----|----------|------------------------|
-| 1 | Quick Notes | office | window, toolbar, one component, MapDB |
-| 2 | Contacts | productivity | `data_entry` plugin, table view, search, CSV publish |
-| 3 | Book Reader | reading | blob storage, annotations, AI, stream widget |
-| 4 | Field Inspections | utility | forms, XHTML/XSLT publishing, live data, sync |
-| 5 | POS Terminal | commerce | POS plugin, security roles, formulas, receipts |
-| 6 | **Margin Workbench** | office | **the low-code concept: calc engine + gen_container** |
-| 7 | **Office Suite** | office | **writer + sheets + slides, shared store, tabs** |
-| 8 | **Mail System** | productivity | **threads, live mail, AI triage, document guards** |
-| 9 | **Phone + Desktop** | productivity | **one data layer, two trimmed UIs** |
-| 10 | Enterprise Workspace | productivity | everything combined, enterprise backend |
-
-> **Icon rule:** every `icon:` below is in the Material registry (`gen_application.py icons`). Unknown icons warn (`A015`), they don't fail.
-> **Name rule:** `metadata.name` is `[a-z][a-z0-9_]` — underscores, not hyphens.
-> **Scripts:** inline `.ps` bodies are placeholders; `gen_application` copies them verbatim and compiles to `.cxb` when the VM is present. Write bodies in your own `.ps` dialect.
-
----
-
-## 1. Quick Notes  `examples/01_notes.yaml`
-
-**Use case.** A single-window scratchpad — the "hello world" of the framework. It proves the whole pipeline (toolbar → editor → gen_container) with the smallest possible definition.
-
-**Demonstrates:** window config, a minimal Material toolbar, one editor component, a one-table MapDB store, search.
+**One schema addition these need** — system-backed virtual tables. A table may be sourced from a cppux system component instead of a database file; columns and `control:`/`controls:` wiring work identically, so *sources name their consumers* still holds:
 
 ```yaml
-apiVersion: genapp/v1
-kind: application
-
-metadata:
-  name: quick_notes
-  version: 1.0.0
-  category: office
-  description: A fast local scratchpad.
-
-window:
-  title: "Quick Notes"
-  width: 900
-  height: 640
-  theme: minimal
-  accent_color: "#4A90D9"
-
-layout:
-  toolbar:
-    style: minimal
-    groups:
-      - name: file
-        items:
-          - { id: new,  icon: note_add, action: new,  tooltip: "New note" }
-          - { id: save, icon: save,     action: save, tooltip: "Save" }
-          - { id: find, icon: search,   action: "component:search_panel.open" }
-  statusbar:
-    items:
-      - { type: label, binds_to: note.word_count }
-
-components:
-  - { ref: text_editor, slot: main, config: { word_wrap: true, auto_save: true } }
-
 data:
-  backend: mapdb
-  path: /var/lib/lowl/quick_notes/
   schema:
     tables:
-      notes:
-        columns:
-          - { name: id,         type: uuid, primary_key: true }
-          - { name: title,      type: text }
-          - { name: body,       type: blob }
-          - { name: updated_at, type: datetime }
-
-search: { enabled: true, fuzzy: true, sources: [data] }
-
-build:
-  output: [cppux_plugin]
-  target: linux
-  compiler: gcc
+      files:
+        source: { component: "lib:cppux-fs", kind: directory_listing,
+                  params: { path: "session://current/dir" }, refresh: on_demand }
+        columns: [ ... ]
 ```
 
-```bash
-gen_application.py build examples/01_notes.yaml -o gen/ --compile
-```
+**System modules used:** `lib:cppux-fs`, `lib:cppux-pkg`, `lib:cppux-sysinfo`, `lib:cppux-http`, `lib:cppux-media`, `lib:cppux-mail`, `lib:cppux-midi`, `lib:cppux-audio`, `lib:cppux-render`, plus `lib:gen-container`, `lib:gen-sheet`, `lib:gen-ai`, `lib:gen-sec`, `lib:gen-session`, `lib:cppux-uxdom`, `lib:cppux-display`.
 
 ---
 
-## 2. Contacts  `examples/02_contacts.yaml`
-
-**Use case.** An address book shared by other apps (mail, office). Introduces a **data-entry plugin** that validates and submits records, a sortable table, and CSV export.
-
-**Demonstrates:** `data_entry` + `reporting` plugins, `table_view` + `form_editor`, field-scoped search, CSV publishing.
+# 1. File Explorer
 
 ```yaml
-apiVersion: genapp/v1
+apiVersion: genapp/v2
 kind: application
-
-metadata:
-  name: contacts
-  version: 1.0.0
-  category: productivity
-  description: Shared address book.
-
-window: { title: "Contacts", width: 1100, height: 720, theme: modern }
+metadata: { name: file_explorer, category: utility, version: 1.0.0,
+            description: "Browse, preview, and manage the filesystem" }
+window: { title: "Files", width: 1280, height: 800, theme: modern }
 
 layout:
   toolbar:
     style: classic
     groups:
-      - name: record
+      - name: navigate
         items:
-          - { id: add,    icon: add,      action: "plugin:contact_entry.validate" }
-          - { id: save,   icon: save,     action: "plugin:contact_entry.submit" }
-          - { id: remove, icon: delete,   action: delete }
-      - name: data
+          - { id: back,    icon: arrow_back,    action: "script:nav_back" }
+          - { id: up,      icon: expand_less,   action: "script:nav_up" }
+          - { id: home,    icon: home,          action: "script:nav_home" }
+          - { id: refresh, icon: refresh,       action: "script:refresh_dir" }
+      - name: edit
         items:
-          - { id: import, icon: upload,   action: import }
-          - { id: export, icon: download, action: "plugin:contact_report.export" }
-          - { id: find,   icon: search,   action: "component:search_panel.open" }
-  sidebar:
-    position: left
-    width: 220
-    sections:
-      - { name: groups, widget: list_view, binds_to: contact.groups }
-  statusbar:
-    items:
-      - { type: label, binds_to: contacts.count }
-
-components:
-  - { ref: table_view,  slot: main,   config: { sortable: true } }
-  - { ref: form_editor, slot: dialog }
-
-data:
-  backend: sqlite
-  path: /var/lib/lowl/contacts/contacts.db
-  schema:
-    tables:
-      contacts:
-        columns:
-          - { name: id,           type: uuid, primary_key: true }
-          - { name: display_name, type: text }
-          - { name: email,        type: text }
-          - { name: phone,        type: text }
-          - { name: company,      type: text }
-          - { name: group_id,     type: uuid }
-      groups:
-        columns:
-          - { name: id,   type: uuid, primary_key: true }
-          - { name: name, type: text }
-
-plugins:
-  - { name: contact_entry,  kind: data_entry }
-  - { name: contact_report, kind: reporting }
-
-search: { enabled: true, fuzzy: true, fields: [display_name, email, company] }
-
-publish:
-  views:
-    - { name: directory, format: csv, source: contacts,
-        columns: [display_name, email, phone, company] }
-
-build:
-  output: [cppux_plugin, glob_component]
-  target: linux
-  compiler: gcc
-```
-
-**Note:** `glob_component` output makes the data layer loadable by other applications — this is how Mail (§8) and the Office Suite (§7) reuse the same contacts.
-
----
-
-## 3. Book Reader  `examples/03_reader.yaml`
-
-**Use case.** A personal e-library with good typography, highlights, and an AI that can explain a passage. Introduces **blob storage**, annotations, and a **binary-stream widget** showing reading progress on the desktop.
-
-**Demonstrates:** reading components, annotation plugin, AI over the current book, `binary_stream` output, memory spill for large blobs.
-
-```yaml
-apiVersion: genapp/v1
-kind: application
-
-metadata:
-  name: book_reader
-  version: 1.0.0
-  category: reading
-  description: E-library reader with annotations.
-
-window: { title: "Reader", width: 980, height: 760, theme: minimal, accent_color: "#8B6914" }
-
-layout:
-  toolbar:
-    style: minimal
-    groups:
-      - name: library
+          - { id: new_folder, icon: note_add,      action: "script:make_folder" }
+          - { id: rename,     icon: edit,          action: "script:rename_entry",
+              enabled_when: "component://files/selected != null" }
+          - { id: copy,       icon: content_copy,  action: "script:copy_selection" }
+          - { id: paste,      icon: content_paste, action: "script:paste_clipboard" }
+          - { id: trash,      icon: delete,        action: "script:trash_selection" }
+      - name: view
         items:
-          - { id: open,   icon: menu_book, action: open }
-          - { id: import, icon: upload,    action: import }
-      - name: reading
-        items:
-          - { id: bigger, icon: format_size, action: "component:book_reader.font_up" }
-          - { id: mark,   icon: bookmark,    action: "plugin:marks.submit" }
-          - { id: notes,  icon: edit_note,   action: "component:annotation_panel.open" }
-  sidebar:
-    position: left
-    width: 280
-    sections:
-      - { name: library, widget: library_view, binds_to: library.books }
-      - { name: toc,     widget: tree_view,    binds_to: book.toc }
-  statusbar:
-    items:
-      - { type: label, binds_to: book.title }
-      - { type: label, binds_to: reading.percent }
-
-components:
-  - ref: book_reader
-    slot: main
-    config:
-      formats: [epub, pdf, txt]
-      font_family: "Georgia"
-      font_size: 18
-      line_spacing: 1.6
-      themes:
-        light: { background: "#FFFFFF", text: "#333333" }
-        dark:  { background: "#1A1A2E", text: "#E0E0E0" }
-        sepia: { background: "#F4ECD8", text: "#5B4636" }
-  - { ref: library_view,     slot: sidebar, config: { show_covers: true } }
-  - { ref: annotation_panel, slot: panel }
-  - { ref: ai_assistant,     slot: panel, config: { capabilities: [summarize, explain, define] } }
-
-data:
-  backend: mapdb
-  path: /var/lib/lowl/book_reader/
-  schema:
-    tables:
-      books:
-        columns:
-          - { name: id,       type: uuid, primary_key: true }
-          - { name: title,    type: text }
-          - { name: author,   type: text }
-          - { name: content,  type: blob }
-          - { name: cover,    type: blob }
-          - { name: position, type: json }
-      annotations:
-        columns:
-          - { name: id,      type: uuid, primary_key: true }
-          - { name: book_id, type: uuid }
-          - { name: kind,    type: text }
-          - { name: text,    type: text }
-          - { name: locator, type: json }
-  memory: { budget_bytes: 256MiB, cache_rows: 2000, on_overflow: spill }
-
-plugins:
-  - { name: marks, kind: data_entry }
-
-ai: { enabled: true, scope: current_dataset, capabilities: [summarize, explain, define] }
-
-stream:
-  enabled: true
-  port: 9095
-  title: "Reader"
-  width: 420
-  height: 300
-
-build:
-  output: [cppux_plugin, binary_stream]
-  target: linux
-  compiler: gcc
-```
-
-**Note:** `on_overflow: spill` lets book blobs exceed the RAM budget without failing — essential for media.
-
----
-
-## 4. Field Inspections  `examples/04_inspections.yaml`
-
-**Use case.** A technician fills out inspection forms offline; results sync when back online and publish to an HTML report and an XSLT defect rollup. Introduces **publishing**, **live data**, and **sync with conflict resolution**.
-
-**Demonstrates:** form entry, XHTML + XSLT publishing from gen_container, live interface, bidirectional sync, at-rest encryption.
-
-```yaml
-apiVersion: genapp/v1
-kind: application
-
-metadata:
-  name: field_inspections
-  version: 1.0.0
-  category: utility
-  description: Offline inspection capture with publishing and sync.
-
-window: { title: "Inspections", width: 1000, height: 780, theme: modern, accent_color: "#2E7D32" }
-
-layout:
-  toolbar:
-    style: classic
-    groups:
-      - name: inspection
-        items:
-          - { id: new,    icon: note_add,     action: "plugin:inspect_entry.validate" }
-          - { id: submit, icon: check_circle, action: "plugin:inspect_entry.submit" }
-          - { id: photo,  icon: camera,       action: attach_photo }
-      - name: report
-        items:
-          - { id: publish, icon: description, action: "plugin:inspect_report.run_report" }
-          - { id: push,    icon: cloud_upload, action: "plugin:inspect_sync.push" }
-          - { id: pull,    icon: cloud_download, action: "plugin:inspect_sync.pull" }
-  sidebar:
-    position: left
-    width: 240
-    sections:
-      - { name: sites,   widget: tree_view, binds_to: sites.tree }
-      - { name: pending, widget: list_view, binds_to: inspections.pending }
-  statusbar:
-    items:
-      - { type: label, binds_to: sync.state }
-      - { type: label, binds_to: inspections.pending_count }
-
-components:
-  - ref: form_editor
-    slot: main
-    config:
-      fields: [site_id, inspector, checklist, defects, notes, severity]
-      required: [site_id, inspector, checklist]
-  - { ref: table_view, slot: dialog }
-  - { ref: map_view,   slot: dialog }
-
-data:
-  backend: sqlite
-  path: /var/lib/lowl/field_inspections/inspections.db
-  schema:
-    tables:
-      sites:
-        columns:
-          - { name: id,   type: uuid, primary_key: true }
-          - { name: name, type: text }
-          - { name: lat,  type: decimal }
-          - { name: lon,  type: decimal }
-      inspections:
-        columns:
-          - { name: id,          type: uuid, primary_key: true }
-          - { name: site_id,     type: uuid }
-          - { name: inspector,   type: text }
-          - { name: checklist,   type: json }
-          - { name: defects,     type: json }
-          - { name: severity,    type: text }
-          - { name: captured_at, type: datetime }
-          - { name: sync_state,  type: text }
-      photos:
-        columns:
-          - { name: id,            type: uuid, primary_key: true }
-          - { name: inspection_id, type: uuid }
-          - { name: image,         type: blob }
-  memory: { budget_bytes: 128MiB, on_overflow: spill }
-
-plugins:
-  - { name: inspect_entry,  kind: data_entry }
-  - { name: inspect_report, kind: reporting }
-  - { name: inspect_sync,   kind: sync }
-
-publish:
-  views:
-    - { name: sheet,   format: xhtml, source: inspections, title: "Inspection Report",
-        columns: [site_id, inspector, severity, captured_at] }
-    - { name: defects, format: xslt,  source: inspections, title: "Defect Summary",
-        columns: [site_id, severity, defects] }
-    - { name: export,  format: csv,   source: inspections,
-        columns: [id, site_id, inspector, severity, captured_at] }
-
-live:
-  enabled: true
-  transport: cppux_binary
-  port: 9096
-  rate_hz: 5
-  inputs: [gps_fix, sensor_reading]
-  outputs: [inspection_progress, defect_alert]
-  backpressure: drop_oldest
-
-sync:
-  enabled: true
-  provider: s3
-  mode: bidirectional
-  conflict_resolution: keep_both
-  schedule: "*/10 * * * *"
-  tables: [inspections, photos]
-
-security:
-  require_auth: true
-  encryption: { at_rest: true, in_transit: true }
-
-build:
-  output: [cppux_plugin, binary_stream]
-  target: linux
-  compiler: gcc
-```
-
-**Note:** `conflict_resolution: keep_both` is correct for offline field work — two inspectors editing the same site produce two records, never a lost edit.
-
----
-
-## 5. POS Terminal  `examples/05_pos.yaml`
-
-**Use case.** A shop counter: touch-friendly product grid, cart, split payment, receipt printing, and stock decrement. Introduces **security roles**, **document guards**, and **formulas** for line/tax math.
-
-**Demonstrates:** POS plugin, role-based action gating, clipboard restrictions, decimal money columns, formula-driven totals.
-
-```yaml
-apiVersion: genapp/v1
-kind: application
-
-metadata:
-  name: pos_terminal
-  version: 1.0.0
-  category: commerce
-  description: Counter sales with inventory and receipts.
-
-window: { title: "Point of Sale", width: 1024, height: 768, theme: modern, accent_color: "#2E7D32" }
-
-layout:
-  toolbar:
-    style: minimal
-    groups:
-      - name: sale
-        items:
-          - { id: new_sale, icon: point_of_sale, action: "plugin:sales.open_sale" }
-          - { id: hold,     icon: pause,         action: hold_sale }
-          - { id: void,     icon: cancel,        action: void_sale }
-      - name: lookup
-        items:
-          - { id: scan,     icon: search,        action: scan_barcode }
-          - { id: discount, icon: sell,          action: apply_discount }
-      - name: close
-        items:
-          - { id: pay,      icon: payments,      action: "plugin:sales.take_payment" }
-          - { id: receipt,  icon: receipt_long,  action: "component:receipt_view.open" }
-      - name: backoffice
-        items:
-          - { id: stock,    icon: inventory_2,   action: "component:inventory_view.open" }
-          - { id: report,   icon: analytics,     action: "plugin:sales_report.run_report" }
-  sidebar:
-    position: right
-    width: 340
-    sections:
-      - { name: cart,    widget: cart_view,     binds_to: sale.items }
-      - { name: payment, widget: payment_panel, binds_to: sale.payment }
-  statusbar:
-    items:
-      - { type: label, binds_to: sale.total }
-      - { type: label, binds_to: sale.tax }
-      - { type: label, binds_to: shift.cashier }
-
-components:
-  - { ref: product_grid, slot: main, config: { columns: 4, show_images: true, touch_targets: large } }
-  - { ref: cart_view,    slot: sidebar }
-  - { ref: payment_panel, slot: panel, config: { methods: [cash, credit_card, debit_card, mobile_pay], split_payment: true } }
-  - { ref: receipt_view,  slot: dialog, config: { paper_width: 80mm } }
-  - { ref: inventory_view, slot: dialog, config: { low_stock_threshold: 5 } }
-
-data:
-  backend: sqlite
-  path: /var/lib/lowl/pos_terminal/pos.db
-  schema:
-    tables:
-      products:
-        columns:
-          - { name: id,       type: uuid, primary_key: true }
-          - { name: sku,      type: text }
-          - { name: name,     type: text }
-          - { name: price,    type: decimal }
-          - { name: cost,     type: decimal }
-          - { name: tax_rate, type: decimal }
-          - { name: stock,    type: integer }
-          - { name: barcode,  type: text }
-      sales:
-        columns:
-          - { name: id,             type: uuid, primary_key: true }
-          - { name: sale_number,    type: integer }
-          - { name: cashier_id,     type: uuid }
-          - { name: subtotal,       type: decimal }
-          - { name: tax,            type: decimal }
-          - { name: total,          type: decimal }
-          - { name: payment_method, type: text }
-          - { name: status,         type: text }
-          - { name: closed_at,      type: datetime }
-      sale_lines:
-        columns:
-          - { name: id,         type: uuid, primary_key: true }
-          - { name: sale_id,    type: uuid }
-          - { name: product_id, type: uuid }
-          - { name: quantity,   type: integer }
-          - { name: unit_price, type: decimal }
-          - { name: line_total, type: decimal }
-      shifts:
-        columns:
-          - { name: id,           type: uuid, primary_key: true }
-          - { name: cashier_id,   type: uuid }
-          - { name: opening_cash, type: decimal }
-          - { name: closing_cash, type: decimal }
-          - { name: opened_at,    type: datetime }
-
-plugins:
-  - { name: sales,        kind: pos }
-  - { name: sales_report, kind: reporting }
-  - { name: stock_sync,   kind: sync }
-
-formulas:
-  engine: calc
-  functions: [SUM, ROUND, IF]
-  named_ranges:
-    - { name: line_total, expr: "quantity * unit_price" }
-    - { name: sale_tax,   expr: "ROUND(line_total * tax_rate, 2)" }
-  recalc: auto
-  backend: data
-
-publish:
-  views:
-    - { name: daily_z, format: xhtml, source: sales, title: "Daily Z Report",
-        columns: [sale_number, total, payment_method, closed_at] }
-    - { name: reorder, format: xslt, source: products, title: "Reorder List",
-        columns: [sku, name, stock] }
-
-security:
-  require_auth: true
-  allow_clipboard_write: false
-  allow_export: false
-  session_timeout: 900
-  document: { copy: deny, cut: deny, paste: allow, print: allow }
-  roles:
-    - { name: cashier, allow: [new_sale, pay, receipt, scan] }
-    - { name: manager, allow: [void, discount, report, stock, export] }
-
-sync:
-  enabled: true
-  provider: s3
-  mode: upload_only
-  tables: [sales, sale_lines]
-  schedule: "*/15 * * * *"
-
-build:
-  output: [cppux_plugin]
-  target: linux
-  compiler: gcc
-```
-
-**Note:** `security.roles` gates toolbar actions by id — `void` is invisible to a cashier. `formulas` computes money once, in the generated calc engine, so there is no hand-written arithmetic.
-
----
-
-## 6. Margin Workbench — the low-code concept  `examples/06_margin.yaml`
-
-**Use case.** This is the flagship pattern you asked for: **a customer builds a real business application by writing tables, formulas, and a toolbar — no C++.** A pricing/margin tool: rate cards, cost bases, tiered discounts, quote lines, live margin charts, and a printable quote. Conventionally this is six services and six months; here it is one YAML file.
-
-**The concept in one sentence:** *gen_container is the data layer, the spreadsheet calculation engine is the business-logic layer, and `formulas` is the program — everything else is generated.*
-
-The customer authors only three things:
-
-1. **Tables** — what the business stores.
-2. **Formulas / named ranges / sets** — what the business computes.
-3. **Components + toolbar actions** — what the user sees and clicks.
-
-The generated plugins expose exactly eight backend methods (`evaluate`, `evaluate_set`, `load`, `filter`, `run_report`, `export`, `render`, `submit`). That is the entire API.
-
-**Demonstrates:** formula-driven logic, sets as aggregations, named ranges as reusable rules, four cooperating plugins on one store, AI what-if, live price feed, multi-format publishing.
-
-```yaml
-apiVersion: genapp/v1
-kind: application
-
-metadata:
-  name: margin_workbench
-  version: 1.0.0
-  category: office
-  description: Low-code pricing and margin app. Logic lives in formulas.
-
-window: { title: "Margin Workbench", width: 1440, height: 900, theme: modern, accent_color: "#1565C0" }
-
-layout:
-  toolbar:
-    style: ribbon
-    groups:
-      - name: quote
-        items:
-          - { id: new_quote, icon: note_add,     action: "plugin:quotes_entry.validate" }
-          - { id: commit,    icon: check_circle, action: "plugin:quotes_entry.submit" }
-      - name: calculate
-        items:
-          - { id: recalc,    icon: calculate,    action: "plugin:pricing_calc.evaluate" }
-          - { id: tiers,     icon: layers,       action: "plugin:pricing_calc.evaluate_set" }
-      - name: analyse
-        items:
-          - { id: chart,     icon: show_chart,   action: "component:chart_view.render" }
-          - { id: whatif,    icon: psychology,   action: "plugin:ai_pricing.run" }
-      - name: publish
-        items:
-          - { id: quote_doc, icon: description,  action: "plugin:quote_report.run_report" }
-          - { id: export,    icon: download,     action: "plugin:quote_report.export" }
-      - name: data
-        items:
-          - { id: load,      icon: upload,       action: "plugin:rate_dataset.load" }
-          - { id: filter,    icon: filter,       action: "plugin:rate_dataset.filter" }
+          - { id: find,   icon: search,      action: "component:finder.open" }
+          - { id: sort,   icon: sort,        action: "script:cycle_sort" }
+          - { id: hidden, icon: visibility,  action: "script:toggle_hidden" }
   sidebar:
     position: left
     width: 260
     sections:
-      - { name: quotes,    widget: list_view, binds_to: quotes.open }
-      - { name: rate_card, widget: tree_view, binds_to: rate_card.tree }
+      - { name: places, widget: tree_view, binds_to: "container://dirs" }
   statusbar:
     items:
-      - { type: label, binds_to: quote.margin_pct }
-      - { type: label, binds_to: quote.total }
-      - { type: label, binds_to: calc.recalc_state }
+      - { type: label, bind: { text: "session://current/dir" } }
+      - { type: label, bind: { text: "sheet://DirStats!B2" } }   # item count
+      - { type: label, bind: { text: "sheet://DirStats!B3" } }   # total bytes
 
 components:
-  - { ref: spreadsheet_editor, slot: main, config: { show_formula_bar: true, recalc: auto } }
-  - { ref: chart_view,    slot: panel, config: { chart_types: [bar, line, scatter] } }
-  - { ref: table_view,    slot: dialog }
-  - { ref: ai_assistant,  slot: panel, config: { capabilities: [explain_margin, suggest_tier, whatif] } }
-  - { ref: version_history, slot: dialog }
+  - { id: tree,    ref: tree_view,    slot: sidebar }
+  - { id: files,   ref: grid_view,    slot: main,
+      config: { view: icons, thumbnails: true, multi_select: true },
+      events: { activate: "script:open_entry" } }
+  - { id: preview, ref: text_editor,  slot: panel, config: { readonly: true, spell_check: false } }
+  - { id: finder,  ref: search_panel, slot: dialog }
+
+requires:
+  fs.read: {}
+  fs.write: { optional: true, fallback: read_only }
 
 data:
   backend: sqlite
-  path: /var/lib/lowl/margin_workbench/pricing.db
+  path: /var/lib/lowl/file_explorer/          # local index/cache only
   schema:
     tables:
-      rate_card:
+      dirs:
+        source: { component: "lib:cppux-fs", kind: directory_tree,
+                  params: { roots: [home, mounts], depth: 6 } }
+        current: { key: "session://current/dir", set_by: tree.select }
+        controls: [tree]
         columns:
-          - { name: id,        type: uuid, primary_key: true }
-          - { name: sku,       type: text }
-          - { name: region,    type: text }
-          - { name: tier,      type: text }
-          - { name: base_rate, type: decimal }
-      cost_basis:
+          - { name: id,   type: text, primary_key: true }
+          - { name: path, type: text, controls: [tree.label] }
+          - { name: name, type: text }
+      files:
+        source: { component: "lib:cppux-fs", kind: directory_listing,
+                  params: { path: "session://current/dir", hidden: "session://view/hidden" },
+                  refresh: on_demand }
+        current: { key: "session://current/file_id", set_by: files.select }
+        controls: [files, { id: finder, filter: "name LIKE ${query}" }]
         columns:
-          - { name: id,        type: uuid, primary_key: true }
-          - { name: sku,       type: text }
-          - { name: unit_cost, type: decimal }
-          - { name: freight,   type: decimal }
-          - { name: duty_pct,  type: decimal }
-      customers:
+          - { name: id,       type: text, primary_key: true }
+          - { name: name,     type: text, controls: [files.label] }
+          - { name: kind,     type: enum, values: [dir, text, image, audio, video, archive, other] }
+          - { name: size,     type: bigint }
+          - { name: modified, type: datetime }
+          - { name: content,  type: blob, controls: [ { id: preview, access: read } ] }
+      clipboard:
         columns:
-          - { name: id,     type: uuid, primary_key: true }
-          - { name: name,   type: text }
-          - { name: region, type: text }
-          - { name: tier,   type: text }
-      quotes:
-        columns:
-          - { name: id,          type: uuid, primary_key: true }
-          - { name: customer_id, type: uuid }
-          - { name: status,      type: text }
-          - { name: subtotal,    type: decimal }
-          - { name: discount,    type: decimal }
-          - { name: total,       type: decimal }
-          - { name: margin_pct,  type: decimal }
-      quote_lines:
-        columns:
-          - { name: id,         type: uuid, primary_key: true }
-          - { name: quote_id,   type: uuid }
-          - { name: sku,        type: text }
-          - { name: quantity,   type: integer }
-          - { name: unit_rate,  type: decimal }
-          - { name: unit_cost,  type: decimal }
-          - { name: line_total, type: decimal }
-          - { name: line_margin,type: decimal }
-  memory: { budget_bytes: 256MiB, cache_rows: 100000, on_overflow: spill }
-  secondary: { enabled: false, driver: postgresql, uri: "host=pricing.internal;db=pricing" }
+          - { name: id,   type: uuid, primary_key: true }
+          - { name: path, type: text }
+          - { name: op,   type: enum, values: [copy, cut] }
+  memory: { budget_bytes: 96MiB, cache_rows: 40000, eviction: lru }
 
-# ---- THE PROGRAM: business logic as formulas. No C++ is written. ----
-formulas:
-  engine: calc
-  backend: data
+sheet:
+  name: DirStats
+  ranges:
+    Entries: container.table("files")
+  cells:
+    B2: "=COUNT(Entries[id])"
+    B3: "=SUM(Entries[size])"
   recalc: auto
-  functions: [SUM, AVG, ROUND, IF, VLOOKUP, SUMIF]
-  named_ranges:
-    - { name: unit_rate,       expr: "VLOOKUP(sku, rate_card, base_rate, region, tier)" }
-    - { name: landed_cost,     expr: "unit_cost + freight + (unit_cost * duty_pct / 100)" }
-    - { name: line_total,      expr: "ROUND(quantity * unit_rate, 2)" }
-    - { name: line_cost,       expr: "ROUND(quantity * landed_cost, 2)" }
-    - { name: line_margin,     expr: "line_total - line_cost" }
-    - { name: tier_discount,   expr: "IF(tier = 'gold', 0.12, IF(tier = 'silver', 0.06, 0.0))" }
-    - { name: quote_subtotal,  expr: "SUM(quote_lines.line_total)" }
-    - { name: quote_discount,  expr: "ROUND(quote_subtotal * tier_discount, 2)" }
-    - { name: quote_total,     expr: "quote_subtotal - quote_discount" }
-    - { name: quote_margin_pct,expr: "IF(quote_subtotal = 0, 0, ROUND(100 * (quote_total - SUM(quote_lines.line_cost)) / quote_total, 2))" }
-    - { name: margin_floor_ok, expr: "IF(quote_margin_pct >= 18, 'PASS', 'REVIEW')" }
-  sets:
-    - name: by_region
-      source: quote_lines
-      group_by: [region]
-      aggregates: [{ field: line_total, fn: SUM }, { field: line_margin, fn: SUM }]
-    - name: by_tier
-      source: quotes
-      group_by: [tier]
-      aggregates: [{ field: total, fn: SUM }, { field: margin_pct, fn: AVG }]
-    - name: review_queue
-      source: quotes
-      filter: "margin_pct < 18"
-      order_by: [margin_pct]
-  dependencies:
-    - "landed_cost -> line_cost"
-    - "unit_rate -> line_total"
-    - "line_total -> quote_subtotal"
-    - "quote_subtotal -> quote_total"
-    - "quote_total -> quote_margin_pct"
-
-plugins:
-  - { name: pricing_calc,  kind: calculation }
-  - { name: rate_dataset,  kind: data_set }
-  - { name: quotes_entry,  kind: data_entry }
-  - { name: margin_graph,  kind: graph }
-  - { name: quote_report,  kind: reporting }
-  - { name: ai_pricing,    kind: generic }
-
-publish:
-  views:
-    - { name: customer_quote, format: xhtml, source: quote_lines, title: "Quotation",
-        columns: [sku, quantity, unit_rate, line_total] }
-    - { name: internal_margin, format: xslt, source: quote_lines, title: "Margin Pack",
-        columns: [sku, quantity, unit_rate, unit_cost, line_margin] }
-    - { name: review_queue, format: xhtml, source: quotes, title: "Below Floor",
-        columns: [id, customer_id, total, margin_pct] }
-
-live:
-  enabled: true
-  transport: cppux_binary
-  port: 9097
-  rate_hz: 2
-  inputs: [fx_rate_feed]
-  outputs: [quote_total, quote_margin_pct, margin_alert]
-  backpressure: block
-
-ai: { enabled: true, scope: current_dataset, capabilities: [explain_margin, suggest_tier, whatif] }
-
-security:
-  require_auth: true
-  document: { copy: allow, paste: allow, print: allow, watermark: true }
-  encryption: { at_rest: true, in_transit: true }
-  roles:
-    - { name: analyst,  allow: [recalc, chart, load, filter] }
-    - { name: approver, allow: [commit, publish, export] }
-
-sync:
-  enabled: true
-  provider: s3
-  mode: bidirectional
-  conflict_resolution: ask_user
-  tables: [quotes, quote_lines]
-
-build:
-  output: [glob_component, cppux_plugin, binary_stream]
-  target: linux
-  compiler: gcc
-```
-
-**Why this is "very little code."** The customer wrote eleven named ranges and three sets. That is the whole pricing engine. Changing a discount is a one-line edit to `tier_discount`; there is no hand-written logic to recompile. Flip `data.secondary.enabled: true` and the same app runs on PostgreSQL. The `review_queue` set (a filtered view) is directly renderable by the reporting plugin and the `Below Floor` publish view.
-
----
-
-## 7. Office Suite  `examples/07_office.yaml`
-
-**Use case.** Writer, Sheets, and Slides as **one application on one store** — shared library, assets, revisions, and AI. Opening a document swaps the main editor by its `kind`. This is what makes it a *suite*, not three apps.
-
-**Demonstrates:** `tab_bar`, three editors sharing `slot: main`, a `kind`-discriminated `documents` table, revision history, cross-kind publishing.
-
-```yaml
-apiVersion: genapp/v1
-kind: application
-
-metadata:
-  name: office_suite
-  version: 1.0.0
-  category: office
-  description: Writer, Sheets, and Slides on one gen_container store.
-
-window: { title: "Office", width: 1600, height: 950, theme: modern, accent_color: "#1565C0" }
-
-layout:
-  toolbar:
-    style: ribbon
-    groups:
-      - name: file
-        items:
-          - { id: new_doc,   icon: note_add,    action: new_document }
-          - { id: new_sheet, icon: table,       action: new_spreadsheet }
-          - { id: new_deck,  icon: view_module, action: new_presentation }
-          - { id: open,      icon: folder_open, action: open }
-          - { id: save,      icon: save,        action: "script:autosave" }
-          - { id: export,    icon: download,    action: "plugin:doc_report.export" }
-          - { id: print,     icon: print,       action: print }
-      - name: edit
-        items:
-          - { id: undo, icon: undo, action: undo }
-          - { id: redo, icon: redo, action: redo }
-          - { id: copy, icon: copy, action: copy }
-          - { id: paste,icon: paste,action: paste }
-          - { id: find, icon: search, action: "component:search_panel.open" }
-      - name: format
-        items:
-          - { id: bold,   icon: format_bold,   action: "component:text_editor.bold" }
-          - { id: italic, icon: format_italic, action: "component:text_editor.italic" }
-          - { id: under,  icon: format_underlined, action: "component:text_editor.underline" }
-          - { id: bullets,icon: format_list_bulleted, action: "component:text_editor.bullets" }
-      - name: insert
-        items:
-          - { id: image, icon: image,     action: insert_asset }
-          - { id: chart, icon: bar_chart, action: "plugin:suite_graph.render" }
-          - { id: link,  icon: link,      action: insert_link }
-      - name: review
-        items:
-          - { id: spell,   icon: spellcheck, action: "component:text_editor.spellcheck" }
-          - { id: history, icon: history,    action: "component:version_history.open" }
-      - name: ai
-        items:
-          - { id: draft,   icon: edit_note,    action: "plugin:suite_ai.run" }
-          - { id: summary, icon: auto_stories, action: "plugin:suite_ai.run" }
-      - name: present
-        items:
-          - { id: slides, icon: view_module, action: "component:presentation_view.open" }
-          - { id: full,   icon: fullscreen,  action: "component:presentation_view.present" }
-  sidebar:
-    position: left
-    width: 280
-    sections:
-      - { name: library, widget: file_explorer, binds_to: library.documents }
-      - { name: outline, widget: tree_view,     binds_to: document.outline }
-      - { name: sheets,  widget: list_view,     binds_to: workbook.sheets }
-      - { name: slides,  widget: grid_view,     binds_to: deck.slides }
-  statusbar:
-    items:
-      - { type: label, binds_to: document.kind }
-      - { type: label, binds_to: document.word_count }
-      - { type: label, binds_to: sync.state }
-
-components:
-  - { ref: tab_bar,           slot: main, config: { style: underline, allow_reorder: true } }
-  - { ref: text_editor,       slot: main, config: { mode: rich_text, spell_check: true, auto_save: true } }
-  - { ref: spreadsheet_editor,slot: main, config: { show_formula_bar: true, recalc: auto } }
-  - { ref: presentation_view, slot: main, config: { slide_size: "16:9", presenter_mode: true } }
-  - { ref: chart_view,        slot: dialog }
-  - { ref: ai_assistant,      slot: panel, config: { capabilities: [draft, summarize, rewrite, translate] } }
-  - { ref: ai_review_panel,   slot: panel }
-  - { ref: version_history,   slot: dialog }
-  - { ref: file_explorer,     slot: sidebar }
-  - { ref: search_panel,      slot: dialog }
-
-data:
-  backend: mapdb
-  path: /var/lib/lowl/office_suite/
-  schema:
-    tables:
-      documents:
-        columns:
-          - { name: id,          type: uuid, primary_key: true }
-          - { name: kind,        type: text }
-          - { name: title,       type: text }
-          - { name: content,     type: blob }
-          - { name: version,     type: integer }
-          - { name: folder_id,   type: uuid }
-          - { name: modified_at, type: datetime }
-      sheets:
-        columns:
-          - { name: id,          type: uuid, primary_key: true }
-          - { name: document_id, type: uuid }
-          - { name: name,        type: text }
-          - { name: cells,       type: blob }
-      slides:
-        columns:
-          - { name: id,          type: uuid, primary_key: true }
-          - { name: document_id, type: uuid }
-          - { name: order_index, type: integer }
-          - { name: content,     type: blob }
-      revisions:
-        columns:
-          - { name: id,          type: uuid, primary_key: true }
-          - { name: document_id, type: uuid }
-          - { name: version,     type: integer }
-          - { name: content,     type: blob }
-          - { name: author,      type: text }
-          - { name: created_at,  type: datetime }
-      assets:
-        columns:
-          - { name: id,          type: uuid, primary_key: true }
-          - { name: document_id, type: uuid }
-          - { name: kind,        type: text }
-          - { name: data,        type: blob }
-      folders:
-        columns:
-          - { name: id,        type: uuid, primary_key: true }
-          - { name: name,      type: text }
-          - { name: parent_id, type: uuid }
-  memory: { budget_bytes: 512MiB, cache_rows: 50000, on_overflow: spill }
-
-plugins:
-  - { name: suite_calc,  kind: calculation }
-  - { name: suite_graph, kind: graph }
-  - { name: doc_report,  kind: reporting }
-  - { name: suite_ai,    kind: generic }
-  - { name: suite_sync,  kind: sync }
-
-formulas:
-  engine: calc
-  backend: data
-  recalc: auto
-  functions: [SUM, AVG, COUNT, IF, VLOOKUP, ROUND, CONCAT]
 
 scripts:
-  - name: autosave
-    ext: .ps
+  - name: refresh_dir
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      from "lib:cppux-fs" import fs
+      def run():
+          d = session.get("current/dir") or fs.home()
+          session.set("current/dir", d)
+          container.refresh("files")
+          container.refresh("dirs")
+
+  - name: nav_home
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-fs" import fs
+      from "lib:gen-session" import session
+      from "lib:gen-container" import container
+      def run():
+          session.set("current/dir", fs.home())
+          session.push("nav/history", fs.home())
+          container.refresh("files")
+
+  - name: nav_up
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-fs" import fs
+      from "lib:gen-session" import session
+      from "lib:gen-container" import container
+      def run():
+          parent = fs.parent(session.get("current/dir"))
+          if parent:
+              session.set("current/dir", parent)
+              session.push("nav/history", parent)
+              container.refresh("files")
+
+  - name: nav_back
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:gen-session" import session
+      from "lib:gen-container" import container
+      def run():
+          prev = session.pop("nav/history")
+          if prev:
+              session.set("current/dir", prev)
+              container.refresh("files")
+
+  - name: open_entry
+    ext: .cx
+    mode: hybrid
+    inline: |
+      from "lib:cppux-fs" import fs
+      from "lib:gen-session" import session
+      from "lib:gen-container" import container
+      from "lib:cppux-uxdom" import ux
+      def run(row):
+          if row.kind == "dir":
+              session.set("current/dir", row.path)
+              session.push("nav/history", row.path)
+              container.refresh("files")
+          elif row.kind in ("text", "other"):
+              session.set("current/file_id", row.id)
+              ux.show("preview")
+          else:
+              fs.open_with(row.path)          # hand off to the registered app
+
+  - name: make_folder
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-fs" import fs
+      from "lib:gen-session" import session
+      from "lib:gen-container" import container
+      from "lib:cppux-uxdom" import ux
+      def run():
+          name = ux.prompt("New folder name")
+          if name:
+              fs.mkdir(session.get("current/dir"), name)
+              container.refresh("files")
+
+  - name: rename_entry
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-fs" import fs
+      from "lib:gen-container" import container
+      from "lib:cppux-uxdom" import ux
+      def run(row):
+          new = ux.prompt("Rename", default=row.name)
+          if new and new != row.name:
+              fs.rename(row.path, new)
+              container.refresh("files")
+
+  - name: copy_selection
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:cppux-uxdom" import ux
+      def run():
+          container.execute("DELETE FROM clipboard")
+          for row in ux.selection("files"):
+              container.write_clipboard(container.uuid(), { "path": row.path, "op": "copy" })
+
+  - name: paste_clipboard
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-fs" import fs
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      def run():
+          dest = session.get("current/dir")
+          for item in container.query("SELECT * FROM clipboard"):
+              if item.op == "copy":
+                  fs.copy(item.path, dest)
+              else:
+                  fs.move(item.path, dest)
+          container.execute("DELETE FROM clipboard WHERE op='cut'")
+          container.refresh("files")
+
+  - name: trash_selection
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-fs" import fs
+      from "lib:gen-container" import container
+      from "lib:cppux-uxdom" import ux
+      def run():
+          rows = ux.selection("files")
+          if ux.confirm(f"Move {len(rows)} item(s) to trash?"):
+              for row in rows:
+                  fs.trash(row.path)          # recoverable, never hard delete
+              container.refresh("files")
+
+  - name: cycle_sort
+    ext: .cx
     mode: vm
     inline: |
-      # autosave — write current document, append a revision, refresh sync state.
-      # (authored in your .ps dialect)
+      from "lib:gen-session" import session
+      from "lib:gen-container" import container
+      def run():
+          order = ["name", "modified desc", "size desc", "kind"]
+          cur = session.get("view/sort") or "name"
+          nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "name"
+          session.set("view/sort", nxt)
+          container.refresh("files")
 
-publish:
-  views:
-    - { name: document_html, format: xhtml, source: documents, title: "Document",
-        columns: [title, kind, modified_at] }
-    - { name: workbook,      format: xslt,  source: sheets,    title: "Workbook Report",
-        columns: [name] }
-    - { name: handout,       format: xhtml, source: slides,    title: "Slide Handout",
-        columns: [order_index] }
+  - name: toggle_hidden
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-session" import session
+      from "lib:gen-container" import container
+      def run():
+          session.set("view/hidden", not session.get("view/hidden"))
+          container.refresh("files")
 
-ai: { enabled: true, scope: current_dataset, capabilities: [draft, summarize, rewrite, translate] }
-
-sync:
-  enabled: true
-  provider: s3
-  mode: bidirectional
-  conflict_resolution: keep_both
-  tables: [documents, sheets, slides, assets]
-  schedule: "*/5 * * * *"
-
-build:
-  output: [glob_component, cppux_plugin, binary_stream]
-  target: linux
-  compiler: gcc
-
-stream: { enabled: true, port: 9099, title: "Office", width: 520, height: 360 }
-```
-
-**Note:** three components use `slot: main`; `tab_bar` shows the one matching the open document's `kind`. All three read the same `documents` table — that shared store is the suite.
-
----
-
-## 8. Mail System  `examples/08_mail.yaml`
-
-**Use case.** A desktop mail client with folders, threads, attachments, offline cache, AI triage, and compliance guards. There is **no mail component** in the registry — you compose one from `split_view` + threaded `list_view` + `text_editor`. That is the point of a component library.
-
-**Demonstrates:** composition without a domain widget, `live` push delivery, `sync` reconciliation, AI triage written to a table, clipboard/export restrictions.
-
-```yaml
-apiVersion: genapp/v1
-kind: application
-
-metadata:
-  name: mail_system
-  version: 1.0.0
-  category: productivity
-  description: Threaded mail with offline cache, AI triage, and live delivery.
-
-window: { title: "Mail", width: 1500, height: 900, theme: modern, accent_color: "#00695C" }
-
-layout:
-  toolbar:
-    style: classic
-    groups:
-      - name: compose
-        items:
-          - { id: new,    icon: note_add,    action: "plugin:mail_entry.validate" }
-          - { id: send,   icon: send,        action: "plugin:mail_entry.submit" }
-          - { id: attach, icon: attach_file, action: attach_file }
-      - name: reply
-        items:
-          - { id: reply,   icon: reply,   action: reply }
-          - { id: forward, icon: forward, action: forward }
-      - name: organise
-        items:
-          - { id: archive, icon: archive, action: archive }
-          - { id: star,    icon: star,    action: star }
-          - { id: label,   icon: label,   action: apply_label }
-          - { id: delete,  icon: delete,  action: delete }
-      - name: sync
-        items:
-          - { id: refresh, icon: refresh,      action: "plugin:mail_sync.pull" }
-          - { id: push,    icon: cloud_upload, action: "plugin:mail_sync.push" }
-      - name: assist
-        items:
-          - { id: triage,  icon: smart_toy,    action: "plugin:mail_ai.run" }
-          - { id: summary, icon: auto_stories, action: "plugin:mail_ai.run" }
-          - { id: find,    icon: search,       action: "component:search_panel.open" }
-  sidebar:
-    position: left
-    width: 240
-    sections:
-      - { name: folders, widget: tree_view, binds_to: mail.folders }
-      - { name: labels,  widget: list_view, binds_to: mail.labels }
-  statusbar:
-    items:
-      - { type: label, binds_to: mail.unread_count }
-      - { type: label, binds_to: sync.state }
-
-components:
-  - { ref: split_view, slot: main, config: { orientation: horizontal, split_ratio: 0.38 } }
-  - { ref: list_view,  slot: main, config: { mode: threaded, show_preview: true } }
-  - { ref: text_editor,slot: main, config: { mode: rich_text, spell_check: true } }
-  - { ref: search_panel, slot: dialog }
-  - { ref: ai_assistant, slot: panel, config: { capabilities: [triage, summarize, draft_reply] } }
-  - { ref: calendar_view, slot: dialog }
-
-data:
-  backend: mapdb
-  path: /var/lib/lowl/mail_system/
-  schema:
-    tables:
-      accounts:
-        columns:
-          - { name: id,        type: uuid, primary_key: true }
-          - { name: address,   type: text }
-          - { name: imap_host, type: text }
-          - { name: smtp_host, type: text }
-          - { name: cred_ref,  type: text }
-      folders:
-        columns:
-          - { name: id,         type: uuid, primary_key: true }
-          - { name: account_id, type: uuid }
-          - { name: name,       type: text }
-          - { name: parent_id,  type: uuid }
-          - { name: unread,     type: integer }
-      messages:
-        columns:
-          - { name: id,          type: uuid, primary_key: true }
-          - { name: folder_id,   type: uuid }
-          - { name: thread_id,   type: uuid }
-          - { name: from_addr,   type: text }
-          - { name: to_addrs,    type: json }
-          - { name: subject,     type: text }
-          - { name: body,        type: blob }
-          - { name: flags,       type: json }
-          - { name: received_at, type: datetime }
-          - { name: sync_state,  type: text }
-      attachments:
-        columns:
-          - { name: id,         type: uuid, primary_key: true }
-          - { name: message_id, type: uuid }
-          - { name: filename,   type: text }
-          - { name: data,       type: blob }
-      outbox:
-        columns:
-          - { name: id,        type: uuid, primary_key: true }
-          - { name: payload,   type: blob }
-          - { name: attempts,  type: integer }
-          - { name: queued_at, type: datetime }
-      ai_triage:
-        columns:
-          - { name: id,         type: uuid, primary_key: true }
-          - { name: message_id, type: uuid }
-          - { name: category,   type: text }
-          - { name: priority,   type: integer }
-          - { name: summary,    type: text }
-  memory: { budget_bytes: 512MiB, cache_rows: 200000, on_overflow: spill }
-
-plugins:
-  - { name: mail_entry,   kind: data_entry }
-  - { name: mail_sync,    kind: sync }
-  - { name: mail_ai,      kind: generic }
-  - { name: mail_dataset, kind: data_set }
-
-live:
-  enabled: true
-  transport: cppux_binary
-  port: 9100
-  rate_hz: 10
-  inputs: [imap_idle_notice, smtp_status]
-  outputs: [unread_count, new_message_notice]
-  backpressure: drop_oldest
-
-search: { enabled: true, fuzzy: true, fields: [subject, from_addr, body] }
-ai: { enabled: true, scope: current_dataset, capabilities: [triage, summarize, draft_reply] }
-
-formulas:
-  engine: calc
-  backend: data
-  functions: [COUNT, COUNTIF, SUM, IF]
-  named_ranges:
-    - { name: unread_total, expr: "SUM(folders.unread)" }
-    - { name: is_urgent,    expr: "IF(ai_triage.priority >= 4, 'URGENT', 'NORMAL')" }
-  sets:
-    - { name: urgent_queue, source: ai_triage, filter: "priority >= 4", order_by: [priority] }
-
+search: { enabled: true, index_backend: local, fuzzy: true, sources: [files] }
 security:
-  require_auth: true
-  session_timeout: 600
-  allow_clipboard_write: false
-  allow_export: false
-  document: { copy: allow, cut: deny, paste: allow, print: allow, watermark: true }
-  encryption: { at_rest: true, in_transit: true, cipher_component: ciphers/mail_seal.yaml }
-  roles:
-    - { name: reader, allow: [reply, forward, star, archive, find] }
-    - { name: owner,  allow: [send, delete, export, triage, push] }
-
-sync:
-  enabled: true
-  provider: webdav
-  mode: bidirectional
-  conflict_resolution: keep_newest
-  schedule: "*/2 * * * *"
-  tables: [messages, folders, outbox]
-
-publish:
-  views:
-    - { name: thread_print, format: xhtml, source: messages, title: "Conversation",
-        columns: [from_addr, subject, received_at] }
-    - { name: triage_digest, format: xslt, source: ai_triage, title: "Triage Digest",
-        columns: [category, priority, summary] }
-
+  document: { copy: allow, cut: allow, paste: allow, print: allow }
+  audit: { enabled: true, append_only: true, sink: audit_log }
 build:
-  output: [glob_component, cppux_plugin, binary_stream]
-  target: linux
-  compiler: gcc
-
-stream: { enabled: true, port: 9101, title: "Mail", width: 380, height: 280 }
+  artifacts:
+    - { kind: application_image, target: linux, compiler: gcc, scripts: hybrid, package: portable }
 ```
 
-**Note:** `ai_triage` is a *table*, not a service. AI writes rows; `formulas.sets` builds the urgent queue; `publish` renders the digest. `allow_clipboard_write: false` + `document.copy: allow` lets users copy inside the app but not paste out — a common regulated-mail requirement.
+**Wiring:** `tree.select` sets the current directory → the `files` virtual table re-queries `lib:cppux-fs` → `files.label` shows names, `preview` reads `content` read-only → `DirStats` recalculates count/bytes for the statusbar. All mutations go through cxx scripts and then `container.refresh()`.
 
 ---
 
-## 9. Phone + Desktop — one data layer, two UIs  `examples/09_*`
-
-**Use case.** Field staff carry a phone; the office uses a desktop. Both see the **same records, same computed totals, same sync state** — but the phone can't afford a ribbon, a 280px sidebar, and eleven dialogs.
-
-**The mechanism (no `include:` needed):**
-
-1. A **core** definition owns the data + plugins. Build it once with `--compile`.
-2. Each **UI** definition declares a byte-identical `data.backend` + `data.path`, so its generated data component opens the *same store*.
-3. UI definitions set `plugins: []`. Toolbar actions like `plugin:jobs_calc.evaluate` dispatch at **runtime** through the registry, loading the `.so` the core build produced. No recompilation.
-
-The phone is trimmed: `minimal` toolbar (2 groups vs 7), no sidebar, card `list_view` instead of `table_view`+`split_view`, one dialog, large touch targets, smaller memory, `MinSizeRel`.
-
-### 9a. Core — data + logic owner  `examples/09a_core.yaml`
+# 2. Application Manager (installed applications)
 
 ```yaml
-apiVersion: genapp/v1
+apiVersion: genapp/v2
 kind: application
-metadata: { name: workspace_core, version: 1.0.0, category: productivity,
-            description: Shared data + logic for desktop and phone. }
-window: { title: "Workspace Core", width: 640, height: 400, theme: minimal }
-components:
-  - { ref: table_view, slot: main, config: { read_only: true } }
-
-data:
-  backend: sqlite
-  path: /var/lib/lowl/workspace/shared.db
-  schema:
-    tables:
-      jobs:
-        columns:
-          - { name: id,          type: uuid, primary_key: true }
-          - { name: customer_id, type: uuid }
-          - { name: title,       type: text }
-          - { name: status,      type: text }
-          - { name: priority,    type: integer }
-          - { name: assigned_to, type: text }
-          - { name: due_at,      type: datetime }
-      job_lines:
-        columns:
-          - { name: id,         type: uuid, primary_key: true }
-          - { name: job_id,     type: uuid }
-          - { name: sku,        type: text }
-          - { name: quantity,   type: integer }
-          - { name: unit_rate,  type: decimal }
-          - { name: line_total, type: decimal }
-      customers:
-        columns:
-          - { name: id,      type: uuid, primary_key: true }
-          - { name: name,    type: text }
-          - { name: phone,   type: text }
-      rate_card:
-        columns:
-          - { name: id,        type: uuid, primary_key: true }
-          - { name: sku,       type: text }
-          - { name: base_rate, type: decimal }
-  memory: { budget_bytes: 128MiB, cache_rows: 50000, on_overflow: spill }
-
-plugins:
-  - { name: jobs_calc,    kind: calculation }
-  - { name: jobs_entry,   kind: data_entry }
-  - { name: jobs_dataset, kind: data_set }
-  - { name: jobs_report,  kind: reporting }
-  - { name: jobs_sync,    kind: sync }
-
-formulas:
-  engine: calc
-  backend: data
-  recalc: auto
-  functions: [SUM, ROUND, IF, VLOOKUP, COUNTIF]
-  named_ranges:
-    - { name: unit_rate,  expr: "VLOOKUP(sku, rate_card, base_rate)" }
-    - { name: line_total, expr: "ROUND(quantity * unit_rate, 2)" }
-    - { name: job_total,  expr: "SUM(job_lines.line_total)" }
-    - { name: is_overdue, expr: "IF(due_at < NOW(), 'OVERDUE', 'OK')" }
-  sets:
-    - { name: my_open, source: jobs, filter: "status = 'open'", order_by: [priority, due_at] }
-
-sync: { enabled: true, provider: s3, mode: bidirectional, conflict_resolution: keep_newest,
-        schedule: "*/5 * * * *", tables: [jobs, job_lines] }
-security: { require_auth: true, encryption: { at_rest: true, in_transit: true } }
-build: { output: [glob_component], target: linux, compiler: gcc }
-```
-
-### 9b. Desktop UI — full  `examples/09b_desktop.yaml`
-
-```yaml
-apiVersion: genapp/v1
-kind: application
-metadata: { name: workspace_desktop, version: 1.0.0, category: productivity,
-            description: Full desktop UI over the shared store. }
-window: { title: "Workspace", width: 1560, height: 920, theme: modern, accent_color: "#1565C0" }
+metadata: { name: app_manager, category: utility, version: 1.0.0,
+            description: "Install, update, verify, and remove OS applications" }
+window: { title: "Applications", width: 1280, height: 860, theme: modern }
 
 layout:
   toolbar:
     style: ribbon
     groups:
-      - name: job
+      - name: catalog
         items:
-          - { id: new,    icon: note_add,     action: "plugin:jobs_entry.validate" }
-          - { id: commit, icon: check_circle, action: "plugin:jobs_entry.submit" }
-      - name: calc
+          - { id: refresh, icon: refresh,   action: "script:refresh_index" }
+          - { id: find,    icon: search,    action: "component:finder.open" }
+          - { id: updates, icon: sync,      action: "script:check_updates" }
+      - name: manage
         items:
-          - { id: recalc, icon: calculate,    action: "plugin:jobs_calc.evaluate" }
-          - { id: sets,   icon: functions,    action: "plugin:jobs_calc.evaluate_set" }
-      - name: analyse
+          - { id: install, icon: download,  action: "flow:install.open",
+              enabled_when: "component://catalog/selected != null" }
+          - { id: remove,  icon: delete,    action: "script:remove_selected",
+              enabled_when: "component://installed/selected != null" }
+          - { id: launch,  icon: open_in_new, action: "script:launch_selected" }
+          - { id: verify,  icon: verified,  action: "script:verify_selected" }
+      - name: system
         items:
-          - { id: chart,  icon: show_chart,   action: "component:chart_view.render" }
-          - { id: kanban, icon: view_module,  action: "component:kanban_view.open" }
-      - name: publish
-        items:
-          - { id: report, icon: description,  action: "plugin:jobs_report.run_report" }
-          - { id: export, icon: download,     action: "plugin:jobs_report.export" }
-      - name: sync
-        items:
-          - { id: push,   icon: cloud_upload, action: "plugin:jobs_sync.push" }
-          - { id: pull,   icon: cloud_download, action: "plugin:jobs_sync.pull" }
-  sidebar:
-    position: left
-    width: 280
-    sections:
-      - { name: queues,    widget: list_view,     binds_to: jobs.sets }
-      - { name: customers, widget: tree_view,     binds_to: customers.tree }
-      - { name: calendar,  widget: calendar_view, binds_to: jobs.due }
+          - { id: update_all, icon: upload, action: "script:update_all" }
+          - { id: inventory,  icon: print,  action: "plugin:report.run_report" }
   statusbar:
     items:
-      - { type: label, binds_to: jobs.open_count }
-      - { type: label, binds_to: sync.state }
+      - { type: label, bind: { text: "sheet://Inventory!B2" } }   # installed count
+      - { type: label, bind: { text: "sheet://Inventory!B3" } }   # updates available
 
 components:
-  - { ref: split_view, slot: main, config: { orientation: horizontal, split_ratio: 0.42 } }
-  - { ref: table_view, slot: main, config: { sortable: true, filterable: true } }
-  - { ref: form_editor, slot: main }
-  - { ref: kanban_view, slot: dialog }
-  - { ref: chart_view,  slot: panel }
-  - { ref: map_view,    slot: dialog }
-  - { ref: ai_assistant, slot: panel }
-  - { ref: version_history, slot: dialog }
-  - { ref: search_panel, slot: dialog }
+  - { id: installed, ref: table_view,    slot: main }
+  - { id: catalog,   ref: grid_view,     slot: panel }
+  - { id: ops,       ref: list_view,     slot: sidebar }
+  - { id: checks,    ref: verify_panel,  slot: panel }
+  - { id: finder,    ref: search_panel,  slot: dialog }
+  - { id: detail,    ref: form_view,     slot: dialog, config: { form: app_detail } }
 
-# IDENTICAL to core — this is what shares the store.
+requires:
+  pkg.read: {}
+  pkg.write: { optional: true, fallback: read_only }
+  auth.elevate: {}
+
+flows:
+  - name: install
+    kind: wizard
+    state_table: flow_state
+    steps:
+      - { id: pick,    component: catalog }
+      - { id: review,  form: app_detail, review: true }
+      - { id: confirm, form: install_confirm }
+      - { id: run,     component: ops }
+    on_complete: "script:install_selected"
+
+forms:
+  - name: app_detail
+    table: available
+    mode: update
+    key: "session://current/app_id"
+    fields:
+      name:        { type: text, readonly: true }
+      version:     { type: text, readonly: true }
+      publisher:   { type: text, readonly: true }
+      size:        { type: bigint, readonly: true }
+      summary:     { type: memo, readonly: true }
+      repo:        { type: combo, source: { query: "SELECT id,name FROM repos WHERE enabled=1" } }
+  - name: install_confirm
+    table: operations
+    mode: insert
+    fields:
+      accept_deps: { type: bool, required: true, label: "Install required dependencies" }
+      verify_sig:  { type: bool, default: true, required: true, label: "Verify package signature" }
+
+devices: []
+
+verify:
+  - name: package_signature
+    channel: "ai://classify(pkg_signature)"
+    field: "form://app_detail/publisher"
+    comparator: exact
+    policy: block
+    audit: true
+    controls: [checks]
+
 data:
   backend: sqlite
-  path: /var/lib/lowl/workspace/shared.db
+  path: /var/lib/lowl/app_manager/
   schema:
     tables:
-      jobs:
+      installed:
+        source: { component: "lib:cppux-pkg", kind: installed_packages, refresh: on_demand }
+        current: { key: "session://current/installed_id", set_by: installed.select }
+        controls: [installed]
         columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: customer_id, type: uuid }
-          - { name: title, type: text }
-          - { name: status, type: text }
-          - { name: priority, type: integer }
-          - { name: assigned_to, type: text }
-          - { name: due_at, type: datetime }
-      job_lines:
+          - { name: id,        type: text, primary_key: true }
+          - { name: name,      type: text, controls: [installed.label] }
+          - { name: version,   type: text }
+          - { name: publisher, type: text }
+          - { name: size,      type: bigint }
+          - { name: installed_at, type: datetime }
+          - { name: update_available, type: bool }
+      available:
+        source: { component: "lib:cppux-pkg", kind: repo_index,
+                  params: { repos: "container://repos" }, refresh: on_demand }
+        current: { key: "session://current/app_id", set_by: catalog.select }
+        controls: [catalog, { id: finder, filter: "name LIKE ${query} OR summary LIKE ${query}" }]
         columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: job_id, type: uuid }
-          - { name: sku, type: text }
-          - { name: quantity, type: integer }
-          - { name: unit_rate, type: decimal }
-          - { name: line_total, type: decimal }
-      customers:
+          - { name: id,        type: text, primary_key: true }
+          - { name: name,      type: text, controls: [catalog.label] }
+          - { name: version,   type: text }
+          - { name: publisher, type: text }
+          - { name: size,      type: bigint }
+          - { name: summary,   type: memo }
+          - { name: repo_id,   type: ref, references: repos.id }
+      repos:
         columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: name, type: text }
-          - { name: phone, type: text }
-      rate_card:
+          - { name: id,      type: text, primary_key: true }
+          - { name: name,    type: text }
+          - { name: url,     type: text }
+          - { name: keyring, type: text }
+          - { name: enabled, type: bool, default: true }
+      operations:
+        controls: [ { id: ops, filter: "state <> 'done'" } ]
         columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: sku, type: text }
-          - { name: base_rate, type: decimal }
-  memory: { budget_bytes: 128MiB, cache_rows: 50000, on_overflow: spill }
+          - { name: id,       type: uuid, primary_key: true }
+          - { name: app_id,   type: text }
+          - { name: op,       type: enum, values: [install, remove, update] }
+          - { name: state,    type: enum, values: [queued, running, verify, done, failed], default: queued }
+          - { name: progress, type: int, default: 0 }
+          - { name: log,      type: memo }
+          - { name: accept_deps, type: bool }
+          - { name: verify_sig,  type: bool }
+          - { name: started_at,  type: datetime, default: "now()" }
+      flow_state:
+        columns: [ { name: id, type: uuid, primary_key: true }, { name: flow, type: text },
+                   { name: step, type: text }, { name: answers, type: json } ]
+  advisor: { enabled: true, mode: auto }
 
-plugins: []   # core owns them; actions dispatch at runtime
+sheet:
+  name: Inventory
+  ranges:
+    Installed: container.table("installed")
+    Updates:   Installed.where("update_available = 1")
+    ByRepo:    container.query("SELECT repo_id, COUNT(*) AS n FROM available GROUP BY repo_id")
+  cells:
+    B2: "=COUNT(Installed[id])"
+    B3: "=COUNT(Updates[id])"
+  recalc: on_commit
 
-formulas:
-  engine: calc
-  backend: data
-  recalc: auto
-  functions: [SUM, ROUND, IF, VLOOKUP, COUNTIF]
-  named_ranges:
-    - { name: unit_rate,  expr: "VLOOKUP(sku, rate_card, base_rate)" }
-    - { name: line_total, expr: "ROUND(quantity * unit_rate, 2)" }
-    - { name: job_total,  expr: "SUM(job_lines.line_total)" }
-    - { name: is_overdue, expr: "IF(due_at < NOW(), 'OVERDUE', 'OK')" }
+scripts:
+  - name: refresh_index
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-pkg" import pkg
+      from "lib:gen-container" import container
+      def run():
+          pkg.sync_indexes()                 # apt/dnf/pacman/flatpak/brew/winget behind one ABI
+          container.refresh("available")
+          container.refresh("installed")
 
+  - name: check_updates
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-pkg" import pkg
+      from "lib:gen-container" import container
+      from "lib:gen-sheet" import sheet
+      def run():
+          for p in pkg.upgradable():
+              container.execute("UPDATE installed SET update_available=1 WHERE id=${p.id}")
+          sheet.recalc("Inventory")
+
+  - name: install_selected
+    ext: .cx
+    mode: hybrid
+    inline: |
+      from "lib:cppux-pkg" import pkg
+      from "lib:gen-container" import container
+      from "lib:gen-sec" import sec
+      from "lib:gen-session" import session
+      def run(rec):
+          app = container.read_available(session.get("current/app_id"))
+          op  = container.write_operations(container.uuid(),
+                  { "app_id": app.id, "op": "install", "state": "queued",
+                    "accept_deps": rec.accept_deps, "verify_sig": rec.verify_sig })
+          sec.elevate("Install application")            # polkit / sudo prompt
+          container.write_operations(op, { "state": "verify" })
+          if rec.verify_sig and not pkg.verify_signature(app.id, app.repo_id):
+              container.write_operations(op, { "state": "failed", "log": "signature invalid" })
+              return
+          container.write_operations(op, { "state": "running" })
+          for pct in pkg.install(app.id, deps=rec.accept_deps):
+              container.write_operations(op, { "progress": pct })
+          container.write_operations(op, { "state": "done", "progress": 100 })
+          container.refresh("installed")
+
+  - name: remove_selected
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-pkg" import pkg
+      from "lib:gen-container" import container
+      from "lib:gen-sec" import sec
+      from "lib:cppux-uxdom" import ux
+      def run(row):
+          if not ux.confirm(f"Remove {row.name}?"):
+              return
+          sec.elevate("Remove application")
+          op = container.write_operations(container.uuid(),
+                 { "app_id": row.id, "op": "remove", "state": "running" })
+          pkg.remove(row.id)
+          container.write_operations(op, { "state": "done", "progress": 100 })
+          container.refresh("installed")
+
+  - name: update_all
+    ext: .cx
+    mode: hybrid
+    inline: |
+      from "lib:cppux-pkg" import pkg
+      from "lib:gen-container" import container
+      from "lib:gen-sec" import sec
+      def run():
+          sec.elevate("Update all applications")
+          for p in container.query("SELECT * FROM installed WHERE update_available=1"):
+              op = container.write_operations(container.uuid(),
+                     { "app_id": p.id, "op": "update", "state": "running" })
+              for pct in pkg.upgrade(p.id):
+                  container.write_operations(op, { "progress": pct })
+              container.write_operations(op, { "state": "done", "progress": 100 })
+          container.refresh("installed")
+
+  - name: launch_selected
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:cppux-pkg" import pkg
+      def run(row):
+          pkg.launch(row.id)
+
+  - name: verify_selected
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-pkg" import pkg
+      from "lib:gen-container" import container
+      def run(row):
+          ok = pkg.verify_installed(row.id)     # file hashes + signature
+          container.write_operations(container.uuid(),
+              { "app_id": row.id, "op": "update", "state": "done" if ok else "failed",
+                "log": "verified" if ok else "integrity mismatch" })
+
+plugins:
+  - { name: report, kind: reporting }
 publish:
   views:
-    - { name: work_order, format: xhtml, source: jobs, title: "Work Order",
-        columns: [title, status, priority, due_at] }
-
-ai: { enabled: true, scope: current_dataset, capabilities: [summarize, prioritise] }
-sync: { enabled: true, provider: s3, mode: bidirectional, conflict_resolution: keep_newest,
-        schedule: "*/5 * * * *", tables: [jobs, job_lines] }
-security: { require_auth: true, encryption: { at_rest: true, in_transit: true } }
-
-build: { output: [cppux_plugin, binary_stream], target: linux, compiler: gcc }
-stream: { enabled: true, port: 9102, title: "Workspace", width: 480, height: 340 }
+    - { name: inventory, format: csv,   kind: export,     source: installed }
+    - { name: audit,     format: xhtml, kind: form_print, source: operations }
+security:
+  require_auth: true
+  auth: { provider: pam, roles: [admin, operator] }
+  audit: { enabled: true, append_only: true, sink: audit_log }
+  encryption: { in_transit: true, cipher_component: genetic_cipher }
+search: { enabled: true, sources: [available, installed] }
+build:
+  artifacts:
+    - { kind: application_image, target: linux, compiler: gcc, scripts: hybrid, package: appliance }
 ```
 
-### 9c. Phone UI — trimmed  `examples/09c_phone.yaml`
+---
+
+# 3. The OS suite (`packs/os_suite`)
+
+```
+packs/os_suite/
+  pack.yaml                     # provides: learning.*, media.*, music.*, office.*
+  apps/{dictionary,encyclopedia,ai_assistant,web_search,calculator,
+        sheets,mail,contacts,photos,video_maker,daw}/template.cxx
+  components/{clip_grid,piano_roll,device_chain,mixer_strip,render_queue}/…
+```
+
+Each app below is a complete definition; `template --pack os_suite --kind <name>` emits it.
+
+## 3.1 Dictionary — cxx
 
 ```yaml
-apiVersion: genapp/v1
+apiVersion: genapp/v2
 kind: application
-metadata: { name: workspace_phone, version: 1.0.0, category: productivity,
-            description: Trimmed phone UI over the same shared store. }
-window: { title: "Workspace", width: 390, height: 844, theme: minimal, accent_color: "#1565C0" }
-
+metadata: { name: dictionary, category: reading }
+window: { title: "Dictionary", width: 900, height: 700, theme: minimal }
 layout:
   toolbar:
     style: minimal
     groups:
-      - name: main
+      - name: lookup
         items:
-          - { id: add,  icon: add,          action: "plugin:jobs_entry.validate" }
-          - { id: save, icon: check_circle, action: "plugin:jobs_entry.submit" }
-          - { id: find, icon: search,       action: "component:search_panel.open" }
-      - name: sync
-        items:
-          - { id: sync, icon: sync,         action: "plugin:jobs_sync.pull" }
-  statusbar:
-    items:
-      - { type: label, binds_to: jobs.open_count }
-      - { type: label, binds_to: sync.state }
-
+          - { id: look, icon: search,     action: "script:lookup" }
+          - { id: say,  icon: mic,        action: "script:pronounce" }
+          - { id: save, icon: bookmark,   action: "script:save_word" }
 components:
-  - ref: list_view
-    slot: main
-    config:
-      mode: card
-      touch_targets: large
-      primary_field: title
-      secondary_field: due_at
-      badge_field: status
-      swipe_actions: [done, defer]
-  - { ref: form_editor, slot: dialog, config: { one_field_per_row: true, touch_targets: large } }
-  - { ref: search_panel, slot: dialog }
-
-# IDENTICAL to core and desktop.
+  - { id: words,   ref: list_view,   slot: sidebar }
+  - { id: entry,   ref: text_editor, slot: main, config: { readonly: true } }
+  - { id: finder,  ref: search_panel, slot: dialog }
+forms:
+  - name: query
+    table: lookups
+    mode: insert
+    fields:
+      term: { type: text, required: true }
+      lang: { type: combo, options: [en, es, fr, de, no], default: en }
 data:
   backend: sqlite
-  path: /var/lib/lowl/workspace/shared.db
+  path: /var/lib/lowl/dictionary/
   schema:
     tables:
-      jobs:
+      entries:
+        source: { component: "lib:cppux-dict", kind: wordnet, refresh: on_demand }
+        current: { key: "session://current/entry_id", set_by: words.select }
+        controls: [words, { id: finder, filter: "word LIKE ${query}" }]
         columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: customer_id, type: uuid }
-          - { name: title, type: text }
-          - { name: status, type: text }
-          - { name: priority, type: integer }
-          - { name: assigned_to, type: text }
-          - { name: due_at, type: datetime }
-      job_lines:
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: job_id, type: uuid }
-          - { name: sku, type: text }
-          - { name: quantity, type: integer }
-          - { name: unit_rate, type: decimal }
-          - { name: line_total, type: decimal }
-      customers:
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: name, type: text }
-          - { name: phone, type: text }
-      rate_card:
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: sku, type: text }
-          - { name: base_rate, type: decimal }
-  memory: { budget_bytes: 48MiB, cache_rows: 8000, on_overflow: spill }
-
-plugins: []
-
-formulas:
-  engine: calc
-  backend: data
-  recalc: auto
-  functions: [SUM, ROUND, IF, VLOOKUP, COUNTIF]
-  named_ranges:
-    - { name: unit_rate,  expr: "VLOOKUP(sku, rate_card, base_rate)" }
-    - { name: line_total, expr: "ROUND(quantity * unit_rate, 2)" }
-    - { name: job_total,  expr: "SUM(job_lines.line_total)" }
-    - { name: is_overdue, expr: "IF(due_at < NOW(), 'OVERDUE', 'OK')" }
-
-search: { enabled: true, fuzzy: true, fields: [title, name] }
-sync: { enabled: true, provider: s3, mode: bidirectional, conflict_resolution: keep_newest,
-        schedule: "*/15 * * * *", tables: [jobs] }
-security:
-  require_auth: true
-  session_timeout: 300
-  allow_export: false
-  allow_print: false
-  encryption: { at_rest: true, in_transit: true }
-  document: { copy: allow, paste: allow, print: deny }
-
-build: { output: [cppux_plugin], target: linux, compiler: gcc, configuration: MinSizeRel }
+          - { name: id, type: text, primary_key: true }
+          - { name: word, type: text, controls: [words.label] }
+          - { name: body, type: memo, controls: [ { id: entry, access: read } ] }
+          - { name: ipa,  type: text }
+      lookups:
+        columns: [ { name: id, type: uuid, primary_key: true }, { name: term, type: text },
+                   { name: lang, type: text }, { name: at, type: datetime, default: "now()" } ]
+      saved:
+        columns: [ { name: id, type: uuid, primary_key: true }, { name: word, type: text } ]
+scripts:
+  - name: lookup
+    ext: .cx
+    mode: hybrid
+    inline: |
+      from "lib:cppux-dict" import dict
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      from "lib:cppux-uxdom" import ux
+      def run():
+          term = ux.prompt("Look up word")
+          for e in dict.define(term, lang=session.get("dict/lang") or "en"):
+              container.write_entries(e.id, e)
+          session.set("current/entry_id", term)
+          container.refresh("entries")
+  - name: pronounce
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:cppux-dict" import dict
+      from "lib:gen-session" import session
+      def run():
+          dict.speak(session.get("current/entry_id"))
+  - name: save_word
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      def run():
+          container.write_saved(container.uuid(), { "word": session.get("current/entry_id") })
+search: { enabled: true, fuzzy: true, sources: [entries] }
+build: { artifacts: [ { kind: application_image, target: linux, compiler: gcc, package: appliance } ] }
 ```
 
-**Build order matters:**
-```bash
-gen_application.py build examples/09a_core.yaml    -o gen/ --compile   # owns data + plugins
-gen_application.py build examples/09b_desktop.yaml -o gen/             # shell only
-gen_application.py build examples/09c_phone.yaml   -o gen/             # shell only
-```
-
-| Aspect | Desktop | Phone | Why |
-|--------|---------|-------|-----|
-| Toolbar | ribbon, 6 groups | minimal, 2 groups | thumb reach |
-| Sidebar | 280px, 3 sections | none | no width |
-| Main | split + table + form | card list | one column |
-| Dialogs | 6 | 2 | modal depth is hostile on mobile |
-| Memory | 128MiB | 48MiB | device limit |
-| Sync | 5 min | 15 min | battery/data |
-| Build | Release | MinSizeRel | binary size |
-
-> Keep the `data` and `formulas` blocks **byte-identical** across the three files (generate them from one source in your own build step). A phone showing a different `job_total` than the desktop is a bug you prevent by construction.
-
----
-
-## 10. Enterprise Workspace  `examples/10_enterprise.yaml`
-
-**Use case.** The ceiling: documents, mail, POS, jobs, contacts, and analytics on one **PostgreSQL** store with a MapDB working cache, desktop + web surfaces, live dashboards, publishing, AI, and a strict security posture.
-
-**Demonstrates:** `tab_bar` across domains, ten plugins, PostgreSQL primary + MapDB cache (`secondary`), live interfaces, four publish formats, role-gated actions, sealed storage, and a `.ps` VM `web_component`.
+## 3.2 Encyclopedia — cxx (offline corpus + optional online)
 
 ```yaml
-apiVersion: genapp/v1
+apiVersion: genapp/v2
 kind: application
+metadata: { name: encyclopedia, category: reading }
+window: { title: "Encyclopedia", width: 1200, height: 820, theme: modern }
+layout:
+  toolbar:
+    style: classic
+    groups:
+      - name: read
+        items:
+          - { id: find,   icon: search,      action: "component:finder.open" }
+          - { id: fetch,  icon: download,    action: "script:fetch_article" }
+          - { id: cites,  icon: attach_file, action: "script:show_sources" }
+components:
+  - { id: topics,  ref: tree_view,     slot: sidebar }
+  - { id: article, ref: markdown_editor, slot: main, config: { readonly: true } }
+  - { id: media,   ref: grid_view,     slot: panel }
+  - { id: finder,  ref: search_panel,  slot: dialog }
+data:
+  backend: sqlite
+  path: /var/lib/lowl/encyclopedia/
+  schema:
+    tables:
+      articles:
+        source: { component: "lib:cppux-corpus", kind: zim_reader,
+                  params: { archive: "/usr/share/lowl/wiki.zim" }, refresh: on_demand }
+        current: { key: "session://current/article_id", set_by: topics.select }
+        controls: [topics, { id: finder, filter: "title LIKE ${query}" }]
+        columns:
+          - { name: id, type: text, primary_key: true }
+          - { name: title, type: text, controls: [topics.label] }
+          - { name: body, type: blob, controls: [ { id: article, access: read } ] }
+          - { name: refs, type: json }
+      figures:
+        controls: [ { id: media, filter: "article_id = ${session://current/article_id}" } ]
+        columns:
+          - { name: id, type: text, primary_key: true }
+          - { name: article_id, type: ref, references: articles.id }
+          - { name: caption, type: text, controls: [media.label] }
+          - { name: image, type: blob }
+scripts:
+  - name: fetch_article
+    ext: .cx
+    mode: hybrid
+    inline: |
+      from "lib:cppux-http" import http
+      from "lib:gen-container" import container
+      from "lib:cppux-uxdom" import ux
+      def run():
+          title = ux.prompt("Fetch from online encyclopedia")
+          doc = http.get_json("https://api.example/wiki/" + title)
+          container.write_articles(doc.id, { "title": doc.title, "body": doc.markdown,
+                                             "refs": doc.references })
+          container.refresh("articles")
+  - name: show_sources
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      from "lib:cppux-uxdom" import ux
+      def run():
+          a = container.read_articles(session.get("current/article_id"))
+          ux.dialog("Sources", a.refs)
+ai: { enabled: true, provider: hybrid, scope: current_dataset, capabilities: [summarize, classify] }
+search: { enabled: true, fuzzy: true, sources: [articles] }
+build: { artifacts: [ { kind: application_image, target: linux, compiler: gcc, package: appliance },
+                      { kind: web_component } ] }
+```
 
-metadata:
-  name: enterprise_workspace
-  version: 1.0.0
-  category: productivity
-  description: Unified enterprise surface on PostgreSQL with a MapDB cache.
+## 3.3 AI Assistant — cxx
 
-window: { title: "Workspace", width: 1920, height: 1080, theme: modern, accent_color: "#0D47A1" }
+```yaml
+apiVersion: genapp/v2
+kind: application
+metadata: { name: ai_assistant, category: productivity }
+window: { title: "Assistant", width: 980, height: 760, theme: dark }
+layout:
+  toolbar:
+    style: minimal
+    groups:
+      - name: chat
+        items:
+          - { id: ask,   icon: smart_toy,  action: "script:ask" }
+          - { id: voice, icon: mic,        action: "script:voice_ask" }
+          - { id: local, icon: lock,       action: "script:toggle_local" }
+components:
+  - { id: threads, ref: list_view,   slot: sidebar }
+  - { id: chat,    ref: chat_panel,  slot: main }
+  - { id: review,  ref: ai_review_panel, slot: panel }
+devices:
+  - { class: mic, id: user_mic, transport: system, channel: user }
+data:
+  backend: sqlite
+  path: /var/lib/lowl/assistant/
+  schema:
+    tables:
+      threads:
+        current: { key: "session://current/thread_id", set_by: threads.select }
+        controls: [threads]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: title, type: text, controls: [threads.label] }
+          - { name: created_at, type: datetime, default: "now()" }
+      messages:
+        controls: [ { id: chat, filter: "thread_id = ${session://current/thread_id}" } ]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: thread_id, type: ref, references: threads.id }
+          - { name: role, type: enum, values: [user, assistant, tool] }
+          - { name: body, type: memo }
+          - { name: sealed, type: bool, default: false }
+vault:
+  enabled: true
+  cipher_component: genetic_cipher
+  algorithm: AES-256-GCM
+  key: { provider: gcgen, seal: vault/assistant.key, unlock: passphrase }
+  scope: { tables: [messages], columns: [body] }
+scripts:
+  - name: ask
+    ext: .cx
+    mode: hybrid
+    inline: |
+      from "lib:gen-ai" import ai
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      from "lib:cppux-uxdom" import ux
+      def run():
+          t = session.get("current/thread_id") or container.write_threads(container.uuid(),
+                                                        { "title": "New thread" })
+          q = ux.prompt("Ask")
+          container.write_messages(container.uuid(), { "thread_id": t, "role": "user", "body": q })
+          for chunk in ai.complete(q, scope="current_dataset",
+                                   local=session.get("ai/local") or True):
+              container.write_messages(container.uuid(),
+                  { "thread_id": t, "role": "assistant", "body": chunk })
+  - name: voice_ask
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-ai" import ai
+      def run():
+          text = ai.stt("user_mic", on_device=True)
+          ai.complete(text, scope="current_dataset", local=True)
+  - name: toggle_local
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-session" import session
+      def run():
+          session.set("ai/local", not session.get("ai/local"))
+security:
+  document: { copy: allow, paste: allow, print: audit }
+  privacy: { retention: "P30D" }
+build: { artifacts: [ { kind: application_image, target: linux, compiler: gcc, scripts: hybrid } ] }
+```
 
+## 3.4 Search Engines (meta-search) — cxx
+
+```yaml
+apiVersion: genapp/v2
+kind: application
+metadata: { name: web_search, category: utility }
+window: { title: "Search", width: 1100, height: 800, theme: modern }
+layout:
+  toolbar:
+    style: minimal
+    groups:
+      - name: query
+        items:
+          - { id: go,      icon: search,  action: "script:meta_search" }
+          - { id: engines, icon: settings, action: "script:pick_engines" }
+components:
+  - { id: engines, ref: list_view,   slot: sidebar }
+  - { id: results, ref: table_view,  slot: main }
+  - { id: preview, ref: text_editor, slot: panel, config: { readonly: true } }
+forms:
+  - name: query
+    table: queries
+    mode: insert
+    fields:
+      q:       { type: text, required: true }
+      engines: { type: check_group, source: { query: "SELECT id,name FROM engines WHERE enabled=1" } }
+data:
+  backend: sqlite
+  path: /var/lib/lowl/search/
+  schema:
+    tables:
+      engines:
+        controls: [engines]
+        columns:
+          - { name: id, type: text, primary_key: true }
+          - { name: name, type: text, controls: [engines.label] }
+          - { name: endpoint, type: text }
+          - { name: enabled, type: bool, default: true }
+      results:
+        current: { key: "session://current/result_id", set_by: results.select }
+        controls: [results]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: engine, type: text }
+          - { name: title, type: text, controls: [results.label] }
+          - { name: url, type: text }
+          - { name: snippet, type: memo, controls: [ { id: preview, access: read } ] }
+          - { name: rank, type: real }
+      queries:
+        columns: [ { name: id, type: uuid, primary_key: true }, { name: q, type: text },
+                   { name: at, type: datetime, default: "now()" } ]
+sheet:
+  name: Fusion
+  ranges:
+    Hits: container.table("results")
+  computed_columns:
+    results.rank: "=1.0 / (1 + position) * engine_weight"
+  recalc: on_commit
+scripts:
+  - name: meta_search
+    ext: .cx
+    mode: hybrid
+    inline: |
+      from "lib:cppux-http" import http
+      from "lib:gen-container" import container
+      from "lib:gen-sheet" import sheet
+      from "lib:cppux-uxdom" import ux
+      def run():
+          q = ux.prompt("Search the web")
+          container.execute("DELETE FROM results")
+          for e in container.query("SELECT * FROM engines WHERE enabled=1"):
+              for i, hit in enumerate(http.get_json(e.endpoint, { "q": q }).items):
+                  container.write_results(container.uuid(),
+                      { "engine": e.id, "title": hit.title, "url": hit.url,
+                        "snippet": hit.snippet, "position": i, "engine_weight": e.weight or 1.0 })
+          sheet.recalc("Fusion")           # reciprocal-rank fusion across engines
+  - name: pick_engines
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:cppux-uxdom" import ux
+      from "lib:gen-container" import container
+      def run():
+          for e in ux.selection("engines"):
+              container.write_engines(e.id, { "enabled": not e.enabled })
+security: { privacy: { retention: "P7D" } }
+build: { artifacts: [ { kind: application_image, target: linux, compiler: gcc },
+                      { kind: web_component } ] }
+```
+
+## 3.5 Calculator — cxx (sheet-backed, no database)
+
+```yaml
+apiVersion: genapp/v2
+kind: application
+metadata: { name: calculator, category: utility }
+window: { title: "Calculator", width: 420, height: 620, resizable: false, theme: dark }
+components:
+  - { id: pad,  ref: form_view, slot: main, config: { form: calc } }
+  - { id: tape, ref: list_view, slot: sidebar }
+forms:
+  - name: calc
+    table: scratch
+    mode: insert
+    fields:
+      expr:   { type: text, required: true, placeholder: "12 * (3 + 4)" }
+      result: { type: computed, expr: "sheet://Calc!B2" }
+      memory: { type: real, default: 0 }
+      angle:  { type: radio, options: [deg, rad], default: rad }
+sheet:
+  name: Calc
+  inputs: { expr: "form://calc/expr", memory: "form://calc/memory", angle: "form://calc/angle" }
+  cells:
+    B2: "=EVAL(expr)"
+    B3: "=B2 + memory"
+  functions: [EVAL, SIN, COS, TAN, LOG, LN, SQRT, POW, ABS, ROUND, PI]
+  recalc: auto
+data:
+  backend: sqlite
+  path: /var/lib/lowl/calculator/
+  schema:
+    tables:
+      scratch:
+        columns: [ { name: expr, type: text }, { name: memory, type: real }, { name: angle, type: text } ]
+      tape:
+        controls: [tape]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: line, type: text, controls: [tape.label] }
+          - { name: at, type: datetime, default: "now()" }
+scripts:
+  - name: commit_tape
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:gen-sheet" import sheet
+      from "lib:gen-session" import session
+      def run():
+          container.write_tape(container.uuid(),
+              { "line": session.get("calc/expr") + " = " + str(sheet.cell("Calc","B2")) })
+  - name: mem_store
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-sheet" import sheet
+      from "lib:gen-container" import container
+      def run():
+          container.execute("UPDATE scratch SET memory=" + str(sheet.cell("Calc","B2")))
+build: { artifacts: [ { kind: application_image, target: linux, compiler: gcc,
+                        scripts: aot, package: appliance } ] }
+```
+
+## 3.6 Spreadsheet with interface — cxx
+
+```yaml
+apiVersion: genapp/v2
+kind: application
+metadata: { name: sheets, category: office }
+window: { title: "Sheets", width: 1360, height: 860, theme: modern }
 layout:
   toolbar:
     style: ribbon
     groups:
-      - name: create
+      - name: calc
         items:
-          - { id: doc,     icon: note_add,      action: new_document }
-          - { id: sheet,   icon: table,         action: new_spreadsheet }
-          - { id: message, icon: email,         action: "plugin:mail_entry.validate" }
-          - { id: job,     icon: task_alt,      action: "plugin:jobs_entry.validate" }
-          - { id: sale,    icon: point_of_sale, action: "plugin:sales.open_sale" }
-      - name: edit
-        items:
-          - { id: save,  icon: save,  action: "script:autosave" }
-          - { id: copy,  icon: copy,  action: copy }
-          - { id: paste, icon: paste, action: paste }
-      - name: compute
-        items:
-          - { id: recalc, icon: calculate, action: "plugin:core_calc.evaluate" }
-          - { id: sets,   icon: functions, action: "plugin:core_calc.evaluate_set" }
-          - { id: load,   icon: database,  action: "plugin:core_dataset.load" }
-      - name: analyse
-        items:
-          - { id: chart,   icon: show_chart,  action: "plugin:core_graph.render" }
-          - { id: kanban,  icon: view_module, action: "component:kanban_view.open" }
-          - { id: map,     icon: map,         action: "component:map_view.open" }
-      - name: publish
-        items:
-          - { id: report, icon: description, action: "plugin:core_report.run_report" }
-          - { id: export, icon: download,    action: "plugin:core_report.export" }
-      - name: assist
-        items:
-          - { id: ai,     icon: smart_toy,   action: "plugin:core_ai.run" }
-          - { id: find,   icon: search,      action: "component:search_panel.open" }
-      - name: sync
-        items:
-          - { id: push,    icon: cloud_upload, action: "plugin:core_sync.push" }
-          - { id: pull,    icon: cloud_download, action: "plugin:core_sync.pull" }
-          - { id: resolve, icon: sync_problem, action: "plugin:core_sync.resolve_conflict" }
-      - name: admin
-        items:
-          - { id: history,  icon: history,  action: "component:version_history.open" }
-          - { id: settings, icon: settings, action: settings }
-  sidebar:
-    position: left
-    width: 300
-    sections:
-      - { name: workspaces, widget: tree_view,     binds_to: org.workspaces }
-      - { name: library,    widget: file_explorer, binds_to: library.documents }
-      - { name: mail,       widget: tree_view,     binds_to: mail.folders }
-      - { name: queues,     widget: list_view,     binds_to: jobs.sets }
-      - { name: calendar,   widget: calendar_view, binds_to: org.calendar }
-  statusbar:
-    items:
-      - { type: label, binds_to: user.role }
-      - { type: label, binds_to: jobs.open_count }
-      - { type: label, binds_to: mail.unread_count }
-      - { type: label, binds_to: sync.state }
-
+          - { id: recalc, icon: functions,  action: "sheet:Book.recalc" }
+          - { id: chart,  icon: bar_chart,  action: "component:chart.render" }
+          - { id: export, icon: download,   action: "plugin:report.export" }
 components:
-  - { ref: tab_bar,           slot: main }
-  - { ref: text_editor,       slot: main, config: { mode: rich_text, auto_save: true } }
-  - { ref: spreadsheet_editor,slot: main, config: { recalc: auto } }
-  - { ref: presentation_view, slot: main }
-  - { ref: list_view,         slot: main, config: { mode: threaded } }
-  - { ref: table_view,        slot: main, config: { sortable: true } }
-  - { ref: product_grid,      slot: main, config: { columns: 4 } }
-  - { ref: kanban_view,       slot: dialog }
-  - { ref: chart_view,        slot: panel }
-  - { ref: map_view,          slot: dialog }
-  - { ref: cart_view,         slot: sidebar }
-  - { ref: payment_panel,     slot: panel }
-  - { ref: receipt_view,      slot: dialog }
-  - { ref: inventory_view,    slot: dialog }
-  - { ref: ai_assistant,      slot: panel, config: { capabilities: [summarize, draft, prioritise, whatif, triage] } }
-  - { ref: ai_review_panel,   slot: panel }
-  - { ref: version_history,   slot: dialog }
-  - { ref: search_panel,      slot: dialog }
-  - { ref: file_explorer,     slot: sidebar }
-
+  - { id: book,  ref: spreadsheet_editor, slot: main, config: { model: Book } }
+  - { id: chart, ref: chart_view,         slot: panel }
+  - { id: sets,  ref: table_view,         slot: sidebar }
 data:
-  backend: postgresql
-  path: "host=workspace.internal;db=workspace;sslmode=require"
+  backend: sqlite
+  path: /var/lib/lowl/sheets/
   schema:
     tables:
-      documents:
+      workbooks:
+        current: { key: "session://current/book_id", set_by: sets.select }
+        controls: [sets]
         columns:
           - { name: id, type: uuid, primary_key: true }
-          - { name: kind, type: text }
-          - { name: title, type: text }
-          - { name: content, type: blob }
-          - { name: modified_at, type: datetime }
-      messages:
+          - { name: name, type: text, controls: [sets.label] }
+          - { name: cells, type: blob }
+      ranges:
         columns:
           - { name: id, type: uuid, primary_key: true }
-          - { name: thread_id, type: uuid }
-          - { name: from_addr, type: text }
-          - { name: subject, type: text }
-          - { name: body, type: blob }
-          - { name: received_at, type: datetime }
-      jobs:
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: title, type: text }
-          - { name: status, type: text }
-          - { name: priority, type: integer }
-          - { name: due_at, type: datetime }
-      job_lines:
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: job_id, type: uuid }
-          - { name: sku, type: text }
-          - { name: quantity, type: integer }
-          - { name: unit_rate, type: decimal }
-          - { name: line_total, type: decimal }
-      products:
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: sku, type: text }
-          - { name: price, type: decimal }
-          - { name: stock, type: integer }
-      sales:
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: total, type: decimal }
-          - { name: payment_method, type: text }
-          - { name: closed_at, type: datetime }
-      rate_card:
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: sku, type: text }
-          - { name: base_rate, type: decimal }
-      audit:
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: actor, type: text }
-          - { name: action, type: text }
-          - { name: target, type: text }
-          - { name: created_at, type: datetime }
-  memory: { budget_bytes: 1GiB, cache_rows: 500000, on_overflow: spill }
-  secondary: { enabled: true, driver: mapdb, uri: /var/lib/lowl/enterprise_workspace/cache/ }
-
-plugins:
-  - { name: core_calc,    kind: calculation }
-  - { name: core_dataset, kind: data_set }
-  - { name: core_graph,   kind: graph }
-  - { name: core_report,  kind: reporting }
-  - { name: core_sync,    kind: sync }
-  - { name: core_ai,      kind: generic }
-  - { name: doc_entry,    kind: data_entry }
-  - { name: mail_entry,   kind: data_entry }
-  - { name: jobs_entry,   kind: data_entry }
-  - { name: sales,        kind: pos }
-
-formulas:
-  engine: calc
-  backend: data
+          - { name: book_id, type: ref, references: workbooks.id }
+          - { name: name, type: text }
+          - { name: query, type: memo }
+sheet:
+  name: Book
+  ranges:
+    Data: container.query("SELECT * FROM ranges")
+  cells:
+    B2: "=SUM(Data[id])"
+  functions: [SUM, AVG, COUNT, COUNTIF, SUMIF, MIN, MAX, IF, VLOOKUP, PMT, NPV, IRR, ROUND]
   recalc: auto
-  functions: [SUM, AVG, COUNT, COUNTIF, SUMIF, ROUND, IF, VLOOKUP]
-  named_ranges:
-    - { name: unit_rate,    expr: "VLOOKUP(sku, rate_card, base_rate)" }
-    - { name: line_total,   expr: "ROUND(quantity * unit_rate, 2)" }
-    - { name: job_total,    expr: "SUM(job_lines.line_total)" }
-    - { name: stock_low,    expr: "IF(stock < 10, 'REORDER', 'OK')" }
-  sets:
-    - { name: revenue_by_day, source: sales, group_by: [closed_at],
-        aggregates: [{ field: total, fn: SUM }] }
-    - { name: overdue_queue, source: jobs, filter: "due_at < NOW()", order_by: [priority] }
-    - { name: reorder_list, source: products, filter: "stock < 10", order_by: [stock] }
-  dependencies:
-    - "unit_rate -> line_total"
-    - "line_total -> job_total"
-
-scripts:
-  - { name: autosave, ext: .ps, mode: vm, inline: "# autosave (your .ps dialect)" }
-  - { name: web_portal, ext: .ps, mode: vm, inline: "# web portal served by gen_webserver" }
-
+  server: { lower: views }
+plugins:
+  - { name: calc,   kind: calculation }
+  - { name: report, kind: reporting }
 publish:
-  views:
-    - { name: work_order,   format: xhtml, source: jobs,     title: "Work Order",   columns: [title, status, due_at] }
-    - { name: exec_pack,    format: xslt,  source: sales,    title: "Executive Pack", columns: [closed_at, total] }
-    - { name: reorder,      format: xhtml, source: products, title: "Reorder List", columns: [sku, stock] }
-    - { name: audit_export, format: csv,   source: audit,    columns: [actor, action, target, created_at] }
-
-live:
-  enabled: true
-  transport: cppux_binary
-  port: 9110
-  rate_hz: 20
-  inputs: [imap_idle_notice, pos_terminal_event, gps_fix]
-  outputs: [unread_count, sale_total, job_alert, revenue_tick]
-  backpressure: block
-
-search: { enabled: true, fuzzy: true, fields: [title, subject, name, sku, from_addr] }
-ai: { enabled: true, scope: current_dataset, capabilities: [summarize, draft, prioritise, whatif, triage] }
-
-security:
-  require_auth: true
-  session_timeout: 900
-  allow_clipboard_write: false
-  document: { copy: allow, cut: allow, paste: allow, print: allow, watermark: true }
-  encryption: { at_rest: true, in_transit: true, cipher_component: ciphers/enterprise_seal.yaml }
-  roles:
-    - { name: viewer,  allow: [find, chart, report] }
-    - { name: editor,  allow: [doc, sheet, save, message, job, recalc] }
-    - { name: cashier, allow: [sale, receipt] }
-    - { name: manager, allow: [export, print, resolve, settings] }
-
-sync:
-  enabled: true
-  provider: s3
-  mode: bidirectional
-  conflict_resolution: ask_user
-  schedule: "*/5 * * * *"
-  tables: [documents, messages, jobs, job_lines, sales]
-
-build:
-  output: [glob_component, cppux_plugin, binary_stream, web_component]
-  target: linux
-  compiler: gcc
-  configuration: Release
-
-stream:
-  enabled: true
-  port: 9111
-  protocol: cppux/v2
-  compression: zstd
-  title: "Workspace Dashboard"
-  width: 640
-  height: 480
-  web_script: scripts/web_portal.ps
-  web_mount: /workspace
+  views: [ { name: book_export, format: csv, kind: export, source: workbooks } ]
+build: { artifacts: [ { kind: application_image, target: linux, compiler: gcc, scripts: hybrid },
+                      { kind: cppux_backend, host: cppux/v2, serve: gen_webserver } ] }
 ```
 
-**Notes:** `data.secondary` is inverted here — PostgreSQL is primary, MapDB is the working cache (correct for a shared enterprise store). `web_component` + `stream.web_script` produces the `.ps` VM descriptor that `gen_webserver` serves at `/workspace`, so the same data reaches a browser with no second backend.
+## 3.7 Email client — cxx
+
+```yaml
+apiVersion: genapp/v2
+kind: application
+metadata: { name: mail, category: productivity }
+window: { title: "Mail", width: 1360, height: 880, theme: modern }
+layout:
+  toolbar:
+    style: ribbon
+    groups:
+      - name: mail
+        items:
+          - { id: sync,    icon: sync,        action: "script:sync_mail" }
+          - { id: compose, icon: note_add,    action: "form:compose.open" }
+          - { id: send,    icon: upload,      action: "script:send_mail" }
+          - { id: attach,  icon: attach_file, action: "script:attach_file" }
+components:
+  - { id: folders, ref: tree_view,  slot: sidebar }
+  - { id: inbox,   ref: table_view, slot: main }
+  - { id: reader,  ref: text_editor, slot: panel, config: { readonly: true } }
+  - { id: editor,  ref: form_view,  slot: dialog, config: { form: compose } }
+forms:
+  - name: compose
+    table: outbox
+    mode: insert
+    fields:
+      to:      { type: text, required: true, pattern: "^[^@]+@[^@]+$" }
+      cc:      { type: text }
+      subject: { type: text, required: true }
+      body:    { type: memo, required: true }
+      account: { type: combo, source: { query: "SELECT id,label FROM accounts WHERE active=1" } }
+data:
+  backend: sqlite
+  path: /var/lib/lowl/mail/
+  schema:
+    tables:
+      accounts:
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: label, type: text }
+          - { name: imap, type: text }
+          - { name: smtp, type: text }
+          - { name: secret, type: text, sealed: true }
+          - { name: active, type: bool, default: true }
+      folders:
+        current: { key: "session://current/folder_id", set_by: folders.select }
+        controls: [folders]
+        columns:
+          - { name: id, type: text, primary_key: true }
+          - { name: name, type: text, controls: [folders.label] }
+      messages:
+        current: { key: "session://current/message_id", set_by: inbox.select }
+        controls: [ { id: inbox, filter: "folder_id = ${session://current/folder_id}" } ]
+        columns:
+          - { name: id, type: text, primary_key: true }
+          - { name: folder_id, type: ref, references: folders.id }
+          - { name: subject, type: text, controls: [inbox.label] }
+          - { name: from_addr, type: text }
+          - { name: received, type: datetime }
+          - { name: body, type: blob, sealed: true, controls: [ { id: reader, access: read } ] }
+          - { name: unread, type: bool, default: true }
+      outbox:
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: to, type: text }
+          - { name: cc, type: text }
+          - { name: subject, type: text }
+          - { name: body, type: memo, sealed: true }
+          - { name: account, type: ref, references: accounts.id }
+          - { name: state, type: enum, values: [draft, queued, sent, failed], default: draft }
+vault:
+  enabled: true
+  cipher_component: genetic_cipher
+  algorithm: AES-256-GCM
+  key: { provider: gcgen, seal: vault/mail.key, unlock: passphrase }
+  scope: { tables: [messages, outbox, accounts], columns: [body, secret] }
+scripts:
+  - name: sync_mail
+    ext: .cx
+    mode: hybrid
+    inline: |
+      from "lib:cppux-mail" import mail
+      from "lib:gen-container" import container
+      def run():
+          for a in container.query("SELECT * FROM accounts WHERE active=1"):
+              for m in mail.fetch(a.id, since=container.max("messages","received")):
+                  container.write_messages(m.id, m)
+          container.refresh("messages")
+  - name: send_mail
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-mail" import mail
+      from "lib:gen-container" import container
+      def run(rec):
+          container.write_outbox(rec.id, { "state": "queued" })
+          ok = mail.send(rec.account, rec.to, rec.cc, rec.subject, rec.body)
+          container.write_outbox(rec.id, { "state": "sent" if ok else "failed" })
+  - name: attach_file
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:cppux-fs" import fs
+      from "lib:cppux-mail" import mail
+      from "lib:cppux-uxdom" import ux
+      def run():
+          path = fs.pick_file()
+          if path:
+              mail.attach(ux.current("editor"), path)
+sync: { enabled: true, provider: rest, mode: bidirectional, outbox: true }
+security:
+  require_auth: true
+  audit: { enabled: true, append_only: true, sink: audit_log }
+search: { enabled: true, fuzzy: true, sources: [messages] }
+build: { artifacts: [ { kind: application_image, target: linux, compiler: gcc, scripts: hybrid } ] }
+```
+
+## 3.8 Contacts — cxx
+
+```yaml
+apiVersion: genapp/v2
+kind: application
+metadata: { name: contacts, category: productivity }
+window: { title: "Contacts", width: 1000, height: 760, theme: modern }
+layout:
+  toolbar:
+    style: classic
+    groups:
+      - name: people
+        items:
+          - { id: add,    icon: note_add, action: "form:contact.open" }
+          - { id: save,   icon: save,     action: "form:contact.submit" }
+          - { id: vcard,  icon: download, action: "script:export_vcard" }
+components:
+  - { id: people, ref: list_view, slot: sidebar }
+  - { id: card,   ref: form_view, slot: main, config: { form: contact } }
+  - { id: finder, ref: search_panel, slot: dialog }
+forms:
+  - name: contact
+    table: contacts
+    mode: upsert
+    key: "session://current/contact_id"
+    fields:
+      full_name: { type: text, required: true }
+      email:     { type: text, pattern: "^[^@]+@[^@]+$" }
+      phone:     { type: text, sealed: true }
+      org:       { type: text }
+      group:     { type: combo, source: { query: "SELECT id,name FROM groups" } }
+      photo:     { type: photo, purpose: avatar }
+      notes:     { type: memo, sealed: true }
+    validate:
+      - { expr: "=OR(LEN(email)>0, LEN(phone)>0)", message: "Email or phone required" }
+data:
+  backend: sqlite
+  path: /var/lib/lowl/contacts/
+  schema:
+    tables:
+      contacts:
+        current: { key: "session://current/contact_id", set_by: people.select }
+        controls: [people, { id: finder, filter: "full_name LIKE ${query}" }]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: full_name, type: text, required: true, controls: [people.label] }
+          - { name: email, type: text }
+          - { name: phone, type: text, sealed: true }
+          - { name: org, type: text }
+          - { name: group_id, type: ref, references: groups.id }
+          - { name: photo, type: blob }
+          - { name: notes, type: memo, sealed: true }
+      groups:
+        columns: [ { name: id, type: uuid, primary_key: true }, { name: name, type: text } ]
+vault:
+  enabled: true
+  cipher_component: genetic_cipher
+  key: { provider: gcgen, seal: vault/contacts.key, unlock: passphrase }
+  scope: { tables: [contacts], columns: [phone, notes] }
+scripts:
+  - name: export_vcard
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:cppux-fs" import fs
+      def run():
+          rows = container.query("SELECT * FROM contacts")
+          fs.write_text(fs.pick_save("contacts.vcf"),
+                        "\n".join(container.transform(rows,
+                          "BEGIN:VCARD\nFN:{full_name}\nEMAIL:{email}\nTEL:{phone}\nEND:VCARD")))
+sync: { enabled: true, provider: webdav, mode: bidirectional, schedule: "*/30 * * * *" }
+publish: { views: [ { name: directory, format: xhtml, kind: form_print, source: contacts } ] }
+build: { artifacts: [ { kind: application_image, target: linux, compiler: gcc, package: appliance } ] }
+```
+
+## 3.9 Photo albums — cxx
+
+```yaml
+apiVersion: genapp/v2
+kind: application
+metadata: { name: photos, category: media }
+window: { title: "Photos", width: 1360, height: 900, theme: dark }
+layout:
+  toolbar:
+    style: classic
+    groups:
+      - name: library
+        items:
+          - { id: import, icon: upload,       action: "script:import_folder" }
+          - { id: album,  icon: collections,  action: "script:new_album" }
+          - { id: share,  icon: open_in_new,  action: "script:publish_album" }
+components:
+  - { id: albums, ref: list_view,      slot: sidebar }
+  - { id: grid,   ref: grid_view,      slot: main, config: { thumbnails: true } }
+  - { id: viewer, ref: presentation_view, slot: dialog }
+  - { id: meta,   ref: form_view,      slot: panel, config: { form: photo_meta } }
+forms:
+  - name: photo_meta
+    table: photos
+    mode: update
+    key: "session://current/photo_id"
+    fields:
+      caption:  { type: text }
+      taken_at: { type: datetime }
+      tags:     { type: check_group, source: { query: "SELECT id,name FROM tags" } }
+      rating:   { type: slider, min: 0, max: 5, step: 1 }
+data:
+  backend: sqlite
+  path: /var/lib/lowl/photos/
+  schema:
+    tables:
+      albums:
+        current: { key: "session://current/album_id", set_by: albums.select }
+        controls: [albums]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: name, type: text, controls: [albums.label] }
+      photos:
+        current: { key: "session://current/photo_id", set_by: grid.select }
+        controls: [ { id: grid, filter: "album_id = ${session://current/album_id}" } ]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: album_id, type: ref, references: albums.id }
+          - { name: path, type: text }
+          - { name: thumb, type: blob, controls: [grid.label] }
+          - { name: caption, type: text }
+          - { name: taken_at, type: datetime }
+          - { name: rating, type: int }
+          - { name: exif, type: json }
+      tags:
+        columns: [ { name: id, type: uuid, primary_key: true }, { name: name, type: text } ]
+scripts:
+  - name: import_folder
+    ext: .cx
+    mode: hybrid
+    inline: |
+      from "lib:cppux-fs" import fs
+      from "lib:cppux-media" import media
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      def run():
+          folder = fs.pick_dir()
+          album = session.get("current/album_id")
+          for p in fs.list(folder, glob="*.jpg,*.png,*.heic"):
+              info = media.probe(p)
+              container.write_photos(container.uuid(),
+                  { "album_id": album, "path": p, "thumb": media.thumbnail(p, 320),
+                    "taken_at": info.taken_at, "exif": info.exif })
+          container.refresh("photos")
+  - name: new_album
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:cppux-uxdom" import ux
+      def run():
+          container.write_albums(container.uuid(), { "name": ux.prompt("Album name") })
+  - name: publish_album
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:cppux-http" import http
+      from "lib:gen-session" import session
+      def run():
+          rows = container.query("SELECT * FROM photos WHERE album_id=${session://current/album_id}")
+          http.post_json("https://gallery.example/albums", { "photos": rows })
+publish: { views: [ { name: album_page, format: html, source: photos, trigger: manual } ] }
+build: { artifacts: [ { kind: application_image, target: linux, compiler: gcc, scripts: hybrid },
+                      { kind: web_component } ] }
+```
+
+## 3.10 Video maker — cxx + backend render farm
+
+```yaml
+apiVersion: genapp/v2
+kind: application
+metadata: { name: video_maker, category: creative, version: 1.0.0 }
+window: { title: "Video Studio", width: 1600, height: 950, theme: dark }
+layout:
+  toolbar:
+    style: ribbon
+    groups:
+      - name: edit
+        items:
+          - { id: import, icon: upload,      action: "script:import_media" }
+          - { id: cut,    icon: content_cut, action: "script:split_clip" }
+          - { id: render, icon: videocam,    action: "script:submit_render" }
+          - { id: poll,   icon: refresh,     action: "script:poll_jobs" }
+components:
+  - { id: bin,      ref: list_view,     slot: sidebar }
+  - { id: timeline, ref: timeline_view, slot: main }
+  - { id: jobs,     ref: table_view,    slot: panel }
+  - { id: preview,  ref: presentation_view, slot: dialog }
+requires:
+  media.probe: {}
+  render.backend: {}
+data:
+  backend: sqlite
+  path: /var/lib/lowl/video/
+  secondary: { enabled: true, driver: postgresql, uri: "postgres://render.central/video", role: central }
+  schema:
+    tables:
+      projects:
+        current: { key: "session://current/project_id", set_by: bin.select }
+        controls: [bin]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: name, type: text, controls: [bin.label] }
+          - { name: fps, type: int, default: 30 }
+          - { name: width, type: int, default: 1920 }
+          - { name: height, type: int, default: 1080 }
+      media:
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: path, type: text }
+          - { name: duration, type: real }
+          - { name: probe, type: json }
+      clips:
+        controls: [ { id: timeline, filter: "project_id = ${session://current/project_id}" } ]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: project_id, type: ref, references: projects.id }
+          - { name: media_id, type: ref, references: media.id }
+          - { name: track, type: int }
+          - { name: start, type: real }
+          - { name: in_point, type: real }
+          - { name: out_point, type: real }
+          - { name: effects, type: json }
+      render_jobs:
+        controls: [jobs]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: project_id, type: ref, references: projects.id }
+          - { name: preset, type: enum, values: [preview_720, web_1080, master_4k, archive_prores] }
+          - { name: state, type: enum, values: [queued, rendering, done, failed], default: queued }
+          - { name: progress, type: int, default: 0 }
+          - { name: eta_sec, type: real }
+          - { name: output, type: text }
+sheet:
+  name: RenderPlan
+  ranges:
+    Clips: container.table("clips")
+    Jobs:  container.table("render_jobs")
+  cells:
+    B2: "=SUM(Clips[out_point] - Clips[in_point])"      # timeline duration
+    B3: "=B2 * bitrate_factor / render_speed"           # ETA estimate
+  computed_columns:
+    render_jobs.eta_sec: "=B3"
+  recalc: on_commit
+  server: { lower: procedures }
+scripts:
+  - name: import_media
+    ext: .cx
+    mode: hybrid
+    inline: |
+      from "lib:cppux-fs" import fs
+      from "lib:cppux-media" import media
+      from "lib:gen-container" import container
+      def run():
+          for p in fs.pick_files(multi=True):
+              info = media.probe(p)
+              container.write_media(container.uuid(),
+                  { "path": p, "duration": info.duration, "probe": info })
+  - name: split_clip
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:cppux-uxdom" import ux
+      def run():
+          c = ux.current("timeline")
+          t = ux.playhead()
+          container.write_clips(container.uuid(),
+              { "project_id": c.project_id, "media_id": c.media_id, "track": c.track,
+                "start": t, "in_point": t - c.start + c.in_point, "out_point": c.out_point })
+          container.write_clips(c.id, { "out_point": t - c.start + c.in_point })
+  - name: submit_render
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-render" import render
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      from "lib:cppux-uxdom" import ux
+      def run():
+          pid = session.get("current/project_id")
+          preset = ux.choice("Render preset", ["preview_720","web_1080","master_4k","archive_prores"])
+          job = container.write_render_jobs(container.uuid(),
+                  { "project_id": pid, "preset": preset, "state": "queued" })
+          render.submit(job, project=container.read_projects(pid),
+                        clips=container.query("SELECT * FROM clips WHERE project_id=${pid}"),
+                        endpoint="https://render.central/jobs")   # backend does the work
+  - name: poll_jobs
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:cppux-render" import render
+      from "lib:gen-container" import container
+      def run():
+          for j in container.query("SELECT * FROM render_jobs WHERE state IN ('queued','rendering')"):
+              s = render.status(j.id)
+              container.write_render_jobs(j.id,
+                  { "state": s.state, "progress": s.progress, "output": s.output })
+displays:
+  profiles:
+    review: { output: hdmi-1, role: audience, distance_m: 2.5, size_in: 43 }
+  projections:
+    - { profile: review, view: projects/preview, style: tv_large, interactive: false }
+sync: { enabled: true, provider: gen_sync, endpoint: "https://render.central/gen",
+        mode: bidirectional, outbox: true, policy: { render_jobs: append_only } }
+build:
+  artifacts:
+    - { kind: application_image, target: linux, compiler: gcc, scripts: hybrid }
+    - { kind: cppux_backend, host: cppux/v2, serve: gen_webserver }   # render farm service
+    - { kind: web_component }                                        # client review portal
+```
+
+## 3.11 DAW — MIDI patterns, clip launcher, device chain (Bitwig-style)
+
+```yaml
+apiVersion: genapp/v2
+kind: application
+metadata: { name: daw, category: creative, version: 1.0.0,
+            description: "MIDI workstation: clip grid, patterns, devices, mixer" }
+window: { title: "DAW", width: 1680, height: 1000, theme: dark, accent_color: "#E8622C" }
+
+layout:
+  toolbar:
+    style: adaptive
+    groups:
+      - name: transport
+        items:
+          - { id: play,   icon: arrow_forward, action: "script:transport_play" }
+          - { id: stop,   icon: close,         action: "script:transport_stop" }
+          - { id: record, icon: radio_button,  action: "script:transport_record" }
+          - { id: metro,  icon: schedule,      action: "script:toggle_metronome" }
+      - name: create
+        items:
+          - { id: new_track, icon: note_add,   action: "script:new_track" }
+          - { id: new_clip,  icon: snippet_folder, action: "script:new_clip" }
+          - { id: pattern,   icon: functions,  action: "script:generate_pattern" }
+      - name: edit
+        items:
+          - { id: quantize, icon: sort,        action: "script:quantize_clip" }
+          - { id: bounce,   icon: download,    action: "script:bounce_track" }
+  sidebar:
+    position: left
+    width: 280
+    sections:
+      - { name: browser, widget: tree_view, binds_to: "container://presets" }
+  statusbar:
+    items:
+      - { type: label, bind: { text: "session://transport/position" } }
+      - { type: label, bind: { text: "sheet://Groove!B2" } }   # swing %
+      - { type: label, bind: { text: "session://audio/cpu" } }
+
+components:
+  - { id: clips,    ref: grid_view,      slot: main,
+      config: { mode: clip_launcher, columns: 8, quantize: "1 bar", color_by_track: true },
+      events: { activate: "script:launch_clip" } }
+  - { id: arranger, ref: timeline_view,  slot: panel }
+  - { id: mixer,    ref: table_view,     slot: panel }
+  - { id: devices,  ref: device_chain,   slot: panel }      # pack component: horizontal chain
+  - { id: editor,   ref: piano_roll,     slot: dialog }     # pack component: note grid
+  - { id: browser,  ref: tree_view,      slot: sidebar }
+  - { id: ports,    ref: list_view,      slot: dialog }
+
+requires:
+  audio.engine: {}
+  midi.io: {}
+  device.midi_controller: { optional: true, fallback: virtual_keyboard }
+
+devices:
+  - { class: midi_controller, id: keys, transport: usb, bind: "component://editor/notes", sample_hz: 1000 }
+  - { class: midi_controller, id: pads, transport: usb, bind: "component://clips/launch" }
+
+data:
+  backend: sqlite
+  path: /var/lib/lowl/daw/
+  schema:
+    tables:
+      projects:
+        current: { key: "session://current/project_id", set_by: browser.select }
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: name, type: text }
+          - { name: bpm, type: real, default: 120 }
+          - { name: swing, type: real, default: 0 }
+          - { name: scale, type: text, default: "chromatic" }
+      tracks:
+        current: { key: "session://current/track_id", set_by: mixer.select }
+        controls: [mixer]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: project_id, type: ref, references: projects.id }
+          - { name: name, type: text, controls: [mixer.label] }
+          - { name: kind, type: enum, values: [midi, audio, group, master] }
+          - { name: volume, type: real, default: 0.8 }
+          - { name: pan, type: real, default: 0.0 }
+          - { name: mute, type: bool, default: false }
+          - { name: solo, type: bool, default: false }
+          - { name: arm, type: bool, default: false }
+      clips:
+        controls: [ { id: clips, filter: "project_id = ${session://current/project_id}" },
+                    { id: arranger, filter: "project_id = ${session://current/project_id}" } ]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: track_id, type: ref, references: tracks.id }
+          - { name: scene, type: int }
+          - { name: name, type: text, controls: [clips.label] }
+          - { name: length_beats, type: real, default: 4 }
+          - { name: loop, type: bool, default: true }
+          - { name: playing, type: bool, default: false }
+          - { name: color, type: text }
+      patterns:
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: clip_id, type: ref, references: clips.id }
+          - { name: kind, type: enum, values: [euclid, arp, chord, sequencer, generative] }
+          - { name: steps, type: int, default: 16 }
+          - { name: pulses, type: int, default: 5 }
+          - { name: rotation, type: int, default: 0 }
+          - { name: probability, type: real, default: 1.0 }
+          - { name: params, type: json }
+      notes:
+        controls: [ { id: editor, filter: "clip_id = ${session://current/clip_id}" } ]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: clip_id, type: ref, references: clips.id }
+          - { name: pitch, type: int }
+          - { name: start, type: real }
+          - { name: length, type: real }
+          - { name: velocity, type: int, default: 100 }
+          - { name: chance, type: real, default: 1.0 }
+      device_chain:
+        controls: [ { id: devices, filter: "track_id = ${session://current/track_id}" } ]
+        columns:
+          - { name: id, type: uuid, primary_key: true }
+          - { name: track_id, type: ref, references: tracks.id }
+          - { name: position, type: int }
+          - { name: plugin, type: text }
+          - { name: params, type: json }
+          - { name: bypass, type: bool, default: false }
+      presets:
+        source: { component: "lib:cppux-fs", kind: directory_tree,
+                  params: { roots: ["/usr/share/lowl/presets", "~/.lowl/presets"] } }
+        controls: [browser]
+        columns:
+          - { name: id, type: text, primary_key: true }
+          - { name: path, type: text, controls: [browser.label] }
+          - { name: kind, type: enum, values: [instrument, effect, drumkit, clip] }
+      midi_ports:
+        source: { component: "lib:cppux-midi", kind: port_list, refresh: on_demand }
+        controls: [ports]
+        columns:
+          - { name: id, type: text, primary_key: true }
+          - { name: name, type: text, controls: [ports.label] }
+          - { name: direction, type: enum, values: [in, out] }
+
+sheet:
+  name: Groove
+  inputs:
+    steps:  "form://pattern_edit/steps"
+    pulses: "form://pattern_edit/pulses"
+    swing:  "session://project/swing"
+  ranges:
+    Notes: container.table("notes")
+    Clips: container.table("clips")
+  cells:
+    B2: "=swing * 100"
+    B3: "=EUCLID(steps, pulses)"                  # pattern mask, e.g. 1010100101010010
+    B4: "=COUNT(Notes[id])"
+    B5: "=AVG(Notes[velocity])"
+  computed_columns:
+    notes.start: "=QUANTIZE(start, 0.25) + IF(MOD(step,2)=1, swing*0.25, 0)"
+  functions: [EUCLID, QUANTIZE, MOD, COUNT, AVG, IF, SCALE_SNAP, ARPEGGIATE]
+  recalc: auto
+
+scripts:
+  - name: transport_play
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-audio" import audio
+      from "lib:cppux-midi" import midi
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      def run():
+          p = container.read_projects(session.get("current/project_id"))
+          audio.set_tempo(p.bpm)
+          audio.set_swing(p.swing)
+          midi.clock_start()
+          audio.play()
+          session.set("transport/state", "playing")
+
+  - name: transport_stop
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-audio" import audio
+      from "lib:cppux-midi" import midi
+      from "lib:gen-session" import session
+      def run():
+          audio.stop()
+          midi.clock_stop()
+          midi.all_notes_off()
+          session.set("transport/state", "stopped")
+
+  - name: transport_record
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-audio" import audio
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      def run():
+          clip = session.get("current/clip_id")
+          audio.record_arm(clip)
+          for n in audio.capture_midi():            # live capture into the note table
+              container.write_notes(container.uuid(),
+                  { "clip_id": clip, "pitch": n.pitch, "start": n.beat,
+                    "length": n.length, "velocity": n.velocity })
+
+  - name: launch_clip
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-audio" import audio
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      def run(row):
+          q = session.get("launch/quantize") or "1 bar"
+          audio.launch(row.id, quantize=q)          # Bitwig-style launched clips
+          container.execute("UPDATE clips SET playing=0 WHERE track_id=${row.track_id}")
+          container.write_clips(row.id, { "playing": True })
+
+  - name: new_track
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      from "lib:cppux-uxdom" import ux
+      def run():
+          container.write_tracks(container.uuid(),
+              { "project_id": session.get("current/project_id"),
+                "name": ux.prompt("Track name"), "kind": "midi" })
+
+  - name: new_clip
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      def run():
+          container.write_clips(container.uuid(),
+              { "track_id": session.get("current/track_id"), "scene": 0,
+                "name": "Clip", "length_beats": 4, "loop": True })
+
+  - name: generate_pattern
+    ext: .cx
+    mode: hybrid
+    inline: |
+      from "lib:gen-sheet" import sheet
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      from "lib:cppux-uxdom" import ux
+      def run():
+          clip = session.get("current/clip_id")
+          steps  = ux.prompt("Steps", default=16)
+          pulses = ux.prompt("Pulses", default=5)
+          mask = sheet.eval(f"EUCLID({steps},{pulses})")
+          scale = container.read_projects(session.get("current/project_id")).scale
+          for i, on in enumerate(mask):
+              if on:
+                  pitch = sheet.eval(f"SCALE_SNAP({60 + i}, '{scale}')")
+                  container.write_notes(container.uuid(),
+                      { "clip_id": clip, "pitch": pitch, "start": i * 0.25,
+                        "length": 0.25, "velocity": 100, "chance": 1.0 })
+          sheet.recalc("Groove")
+
+  - name: quantize_clip
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:gen-container" import container
+      from "lib:gen-sheet" import sheet
+      from "lib:gen-session" import session
+      def run():
+          clip = session.get("current/clip_id")
+          for n in container.query("SELECT * FROM notes WHERE clip_id=${clip}"):
+              container.write_notes(n.id, { "start": sheet.eval(f"QUANTIZE({n.start}, 0.25)") })
+
+  - name: toggle_metronome
+    ext: .cx
+    mode: vm
+    inline: |
+      from "lib:cppux-audio" import audio
+      from "lib:gen-session" import session
+      def run():
+          on = not session.get("transport/metronome")
+          session.set("transport/metronome", on)
+          audio.metronome(on)
+
+  - name: bounce_track
+    ext: .cx
+    mode: aot
+    inline: |
+      from "lib:cppux-render" import render
+      from "lib:gen-container" import container
+      from "lib:gen-session" import session
+      def run():
+          t = session.get("current/track_id")
+          render.submit_audio(track=container.read_tracks(t),
+                              clips=container.query("SELECT * FROM clips WHERE track_id=${t}"),
+                              endpoint="https://render.central/stems")
+
+displays:
+  profiles:
+    main:    { output: hdmi-0, role: operator }
+    mixer2:  { output: hdmi-1, role: operator, compact: false }
+  projections:
+    - { profile: mixer2, view: daw/mixer, style: wide_mixer, interactive: true }
+
+plugins:
+  - { name: groove, kind: calculation }
+  - { name: report, kind: reporting }
+publish:
+  views: [ { name: track_sheet, format: csv, kind: export, source: tracks } ]
+security:
+  document: { copy: allow, paste: allow }
+  audit: { enabled: true, append_only: true, sink: audit_log }
+build:
+  artifacts:
+    - { kind: application_image, target: linux, compiler: gcc, link: static, scripts: aot }
+    - { kind: cppux_backend, host: cppux/v2, serve: gen_webserver }   # stem/bounce render
+```
 
 ---
 
-## Build all ten
+# 4. `.ps` companions (VM / web lane)
 
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-GDC=../gen_data_component/gen_data_component.py
+`.ps` compiles to `.cxb` and runs in the embedded VM — ideal for hot-loadable logic and gen_webserver page components.
 
-for f in 01_notes 02_contacts 03_reader 04_inspections 05_pos 06_margin 07_office 08_mail; do
-  gen_application.py lint  "examples/$f.yaml" --strict
-  gen_application.py build "examples/$f.yaml" -o gen/ --compile --gdc "$GDC"
-done
+**`dictionary_web.ps`** — published dictionary lookup:
 
-# Shared-store trio: core compiles, UIs emit only.
-gen_application.py build examples/09a_core.yaml    -o gen/ --compile --gdc "$GDC"
-gen_application.py build examples/09b_desktop.yaml -o gen/
-gen_application.py build examples/09c_phone.yaml   -o gen/
+```python
+from "lib:gen-container" import container
+from "lib:cppux-dict" import dict
 
-gen_application.py build examples/10_enterprise.yaml -o gen/ --compile --gdc "$GDC"
+def page(req):
+    term = req.query.get("q", "")
+    if not term:
+        return render("search_form.ps", { "title": "Dictionary" })
+    hits = dict.define(term, lang=req.query.get("lang", "en"))
+    for h in hits:
+        container.write_entries(h.id, h)
+    return render("entry.ps", { "term": term, "entries": hits })
 ```
 
-## The two ideas worth remembering
+**`calculator_vm.ps`** — hot-loadable calculator logic:
 
-1. **Storage is ubiquitous.** One `data` block generates one gen_container component (`query`, `execute`, per-table `read_*`/`write_*`). Editors, forms, POS, mail, charts, reports, search, and AI all use it. Change `mapdb` → `postgresql` and the whole app moves to enterprise storage with no hand-written data access.
+```python
+from "lib:gen-sheet" import sheet
+from "lib:gen-container" import container
 
-2. **Formulas are the program.** In §6 the customer wrote eleven named ranges and three sets — that *is* the pricing engine. The spreadsheet engine isn't a feature of the app; it's where the app's logic lives. That's why a working, complex business application costs a YAML file instead of a quarter.
+def on_key(key):
+    expr = session.get("calc/expr") or ""
+    if key == "=":
+        value = sheet.eval(expr)
+        container.write_tape(container.uuid(), { "line": f"{expr} = {value}" })
+        session.set("calc/result", value)
+    elif key == "C":
+        session.set("calc/expr", "")
+    else:
+        session.set("calc/expr", expr + key)
+    sheet.recalc("Calc")
+```
 
-Want me to save these as actual `examples/*.yaml` files in the repo layout and add an `examples/README.md` index that mirrors the table at the top?
+**`daw_pattern.ps`** — live pattern mutation during playback:
+
+```python
+from "lib:gen-sheet" import sheet
+from "lib:gen-container" import container
+from "lib:cppux-audio" import audio
+
+def on_pad(pad, velocity):
+    clip = session.get("current/clip_id")
+    mask = sheet.eval(f"EUCLID(16, {pad + 3})")
+    container.execute("DELETE FROM notes WHERE clip_id=${clip}")
+    for i, on in enumerate(mask):
+        if on:
+            container.write_notes(container.uuid(),
+                { "clip_id": clip, "pitch": 36 + i, "start": i * 0.25,
+                  "length": 0.25, "velocity": velocity })
+    audio.reload_clip(clip)          # seamless relaunch at next quantize boundary
+```
+
+**`video_jobs.ps`** — web review portal polling the render backend:
+
+```python
+from "lib:cppux-render" import render
+from "lib:gen-container" import container
+
+def page(req):
+    for j in container.query("SELECT * FROM render_jobs WHERE state <> 'done'"):
+        s = render.status(j.id)
+        container.write_render_jobs(j.id, { "state": s.state, "progress": s.progress,
+                                            "output": s.output })
+    return render("jobs.ps", { "jobs": container.query("SELECT * FROM render_jobs") })
+```
+
+---
+
+# 5. Build & install
+
+```bash
+# emit starters
+python gen_application.py template --kind file_explorer -o files.yaml
+python gen_application.py template --kind app_manager   -o apps.yaml
+python gen_application.py template --pack os_suite --kind daw -o daw.yaml
+
+# check wiring + capabilities
+python gen_application.py lint files.yaml apps.yaml daw.yaml
+python gen_application.py wires daw.yaml
+
+# build OS-bundled images (appliance payloads for gen_kernel)
+python gen_application.py build files.yaml -o gen/ --compile \
+    --artifact application_image --target linux --compiler gcc
+python gen_application.py build daw.yaml -o gen/ --compile --artifact application_image
+
+# build the video render backend
+python gen_application.py build video.yaml -o gen/ --compile --artifact cppux_backend
+```
+
+**Two notes on honesty:** `lib:cppux-dict`, `lib:cppux-corpus`, `lib:cppux-midi`, `lib:cppux-audio`, `lib:cppux-render`, and the `device_chain`/`piano_roll` components are **pack-provided** — they must exist in `packs/os_suite` with `.cxmanifest` contracts before `--compile` will link them; `lint` reports them as A403/A312 until then. And the DAW's audio path is deliberately `aot` (no VM in the sample callback loop); only pattern editing and UI logic run in the VM lane.
+
+Want me to write the `packs/os_suite` pack next — `pack.yaml`, the `device_chain`/`piano_roll`/`clip_grid` component contracts, and the `.cxmanifest` import declarations for the MIDI/audio/render system modules?
