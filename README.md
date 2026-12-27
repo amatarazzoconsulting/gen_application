@@ -1,642 +1,422 @@
 
-<p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.0-blue" alt="Version">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
-  <img src="https://img.shields.io/badge/python-3.9%2B-yellow" alt="Python 3.9+">
-  <img src="https://img.shields.io/badge/schema-genapp%2Fv1-orange" alt="Schema">
-  <img src="https://img.shields.io/badge/components-40%2B-brightgreen" alt="Components">
-  <img src="https://img.shields.io/badge/targets-linux%20%7C%20windows%20%7C%20macos-lightgrey" alt="Targets">
-</p>
+<div align="center">
 
-<h1 align="center">gen_application</h1>
+# gen_application
 
-<p align="center">
-  <strong>Application factory for connected desktop applications.</strong><br>
-  One YAML definition &rarr; a composed application: data layer, plugin components,<br>
-  a Material-icon toolbar shell, inline scripts, publishing views, search + AI,<br>
-  formulas, sync, and a binary-stream presentation output.
-</p>
+**One YAML definition → a complete, connected application.**
 
-<p align="center">
-  <a href="#quick-start">Quick Start</a> &bull;
-  <a href="#cli-reference">CLI</a> &bull;
-  <a href="#yaml-schema">Schema</a> &bull;
-  <a href="#component-library">Components</a> &bull;
-  <a href="#templates">Templates</a> &bull;
-  <a href="#integration">Integration</a>
-</p>
+Data layer · plugin components · UXDOM interface · cxx scripts · forms & wizards ·
+device input · verification channels · multi-display projection · a spreadsheet that
+directs the database engine · publishing · search + AI · sync · streaming.
+
+![version](https://img.shields.io/badge/gen__application-2.0.0-blue)
+![schema](https://img.shields.io/badge/schema-genapp%2Fv2-informational)
+![packs](https://img.shields.io/badge/packs-genpack%2Fv1-informational)
+![python](https://img.shields.io/badge/python-3.9%2B-3776ab)
+![cxx](https://img.shields.io/badge/cxx-CXScript%20ABI%202-orange)
+![cpp](https://img.shields.io/badge/C%2B%2B-20-00599c)
+![platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macos-lightgrey)
+![artifacts](https://img.shields.io/badge/artifacts-image%20%7C%20backend%20%7C%20plugin-success)
+![license](https://img.shields.io/badge/license-MIT-green)
+
+[Quick Start](#-quick-start) ·
+[How Binding Works](#-how-binding-works) ·
+[Examples](#-examples) ·
+[CLI](#-cli) ·
+[Schema](#-the-yaml-format) ·
+[Production Manual](MANUAL.md)
+
+</div>
 
 ---
 
 ## What it does
 
 `gen_application.py` reads a single YAML definition and **manufactures a complete
-application** by emitting the definitions and source for every layer an app needs.
-It does not hand-write each app — it composes one from reusable pieces:
+application** — it doesn't hand-write apps, it composes them from reusable pieces
+authored in **cxx (CXScript)** and shipped in external **packs**.
 
 ```
-application.yaml
-     |
-     v
-gen_application.py
-     |
-     +-- data/          gen_container data layer  (ubiquitous storage API)
-     +-- plugins/       plugin components         (calc, graph, report, POS, sync, ...)
-     +-- ui/            cppux app shell           (Material toolbar + event dispatch)
-     +-- scripts/       inline .ps/.cx scripts    (compiled to bytecode when a VM exists)
-     +-- publish/       XHTML + XSLT views        (fed by gen_container data)
-     +-- live/          live data interface
-     +-- security/      app + document security   (copy / clip / paste guards)
-     +-- search/        search + AI config        (over the current dataset)
-     +-- formulas/      spreadsheet formula/set model
-     +-- sync/          synchronization framework
-     +-- stream/        cppux binary-stream output + .ps web component
-     +-- app_manifest.json
+application.yaml (genapp/v2)
+      │
+      ▼
+gen_application.py ── resolves packs ── executes cxx templates
+      │
+      ├── data/        gen_container storage (MapDB · SQLite · PostgreSQL · files)
+      ├── plugins/     calculation · graph · reporting · POS · sync components
+      ├── uxdom/       UI documents (.uxd) + stylesheets (.cxs)
+      ├── scripts/     cxx → AOT C++20 or embedded .cxb bytecode
+      ├── forms/       typed fields, dynamic combos, sheet validation
+      ├── flows/       wizards · checklists · pipelines
+      ├── devices/     typed capture (camera · scanner · scale · card reader …)
+      ├── verify/      secondary-channel integrity checks
+      ├── displays/    profiles + audience projections (HDMI · integrated · TV)
+      ├── sheet/       dynamic ranges → index advisor → server procedures
+      ├── publish/     reports · receipts · labels · print · web views
+      ├── server/      stored procedures · views · GenContainer-table handlers
+      └── app_manifest.json
+      │
+      ▼  --compile
+artifacts/  →  application_image (cppux-linked, per-OS)  ·  cppux_backend (service)
 ```
 
 Every feature reads and writes through the **same gen_container component**, so
 storage is ubiquitous: local MapDB today, SQLite for a single file, PostgreSQL for
-enterprise, cloud object storage for sync — all from one definition.
+enterprise — all from one definition.
 
-### Why use it
+## Why use it
 
-- **Compose, don't code.** Applications are assembled from a registry of 40+ components.
+- **Compose, don't code.** Applications are assembled from a registry of pack components.
 - **One storage API.** Data access is generated once and shared by every feature.
-- **Icons that just work.** Toolbars use a curated Material Design icon registry with validation.
-- **Events wired for you.** Toolbar actions dispatch to builtins, scripts, plugins, or components.
-- **Publishing built in.** XHTML/XSLT views render gen_container data for display or reporting.
-- **Stream output.** The same app can present through a cppux binary-stream browser widget.
+- **The schema is the wiring diagram.** Controls are named where their data lives —
+  one authoritative place, checked by lint, compiled into correct ABI calls.
+- **The spreadsheet instructs the data engine.** Dynamic ranges declare the workload;
+  the generator derives indexes and incremental aggregates locally, stored procedures
+  and views on the server.
+- **One definition, two artifacts.** A native cppux-linked image for the selected OS,
+  or a headless backend that projects the same app to any cppux frontend.
+- **Real-world input.** Devices, OCR/STT verification, and audience-scoped projections
+  are generic contracts — packs supply the domain.
+- **Icons that just work.** Curated Material Design registry with validation.
+- **Publishing built in.** The same UXDOM renders natively, streams, and transforms
+  to XHTML/XSLT for reports, receipts, and the web.
+
+## The two artifacts
+
+| | `application_image` | `cppux_backend` |
+|---|---|---|
+| **What** | Self-contained native app, cppux linked for the selected OS | Headless app core; cppux is the presentation tier |
+| **Presentation** | In-process render | `cppux/v2` binary stream + gen_webserver mount |
+| **Data posture** | Local-first + optional sync | Central store; thin frontends |
+| **Sheet lowers to** | MapDB index keys · SQLite indexes · incremental aggregates | SQL views · stored procedures · handler tables |
+| **Use for** | Desktop apps · kiosks · appliance payloads | Server-hosted apps · mixed-OS clients |
+
+Semantics never change between artifacts — only the lowering profile does.
+Also available: `cppux_plugin`, `glob_component` (sealed), `binary_stream`, `web_component`.
 
 ---
 
-## The pipeline
-
-| Stage | Produces | Backed by |
-|-------|----------|-----------|
-| `data` | gen_container data layer | gen_data_component |
-| `plugins` | plugin components (calc/graph/report/POS/sync/...) | gen_data_component |
-| `scripts` | inline scripts, `.cxb` bytecode when a VM is present | gen_desktop / lowl VM |
-| `ui` | cppux shell with Material toolbar + event dispatch | cppux |
-| `publish` | XHTML/XSLT reporting views | gen_container data |
-| `live` | live data interface descriptor | cppux binary stream |
-| `security` | app + document security policy | runtime enforcement |
-| `search` | search + AI over the current dataset | local index + cloud AI |
-| `formulas` | spreadsheet formula/set model | calc plugin |
-| `sync` | sync framework descriptor | gen_container_sync |
-| `stream` | binary-stream presentation + web component | gen_webserver |
-
-> `gen_application` **emits** definitions and source. With `--compile` it invokes
-> `gen_data_component.py` to actually build the data layer and each plugin.
-
----
-
-## Installation
+## 🚀 Quick Start
 
 ```bash
 git clone https://github.com/amatarazzoconsulting/gen_application.git
 cd gen_application
 pip install pyyaml
 
-python gen_application.py --version
-# gen_application 1.0.0
-```
-
-**Requirements:** Python 3.9+, PyYAML.
-**For `--compile`:** a C++20 toolchain, CMake, and `gen_data_component.py` on the path.
-
-**Sibling tools (optional, enable more output):**
-
-| Tool | Enables |
-|------|---------|
-| [gen_data_component](https://github.com/amatarazzoconsulting/gen_data_component) | building the data layer + plugins |
-| [genetic_cipher](https://github.com/amatarazzoconsulting/genetic_cipher) | sealed / encrypted output |
-| [cppux](https://github.com/amatarazzoconsulting/cppux) | running the generated shell |
-| gen_desktop / `.ps` VM | compiling inline scripts to bytecode |
-
----
-
-## Quick Start
-
-```bash
 # 1. See what's available
+python gen_application.py pack list
 python gen_application.py template --list
 python gen_application.py components
 
 # 2. Generate a starter definition
-python gen_application.py template --kind word_processor -o writer.yaml
+python gen_application.py template --kind notes -o notes.yaml
 
-# 3. Validate it
-python gen_application.py lint writer.yaml
+# 3. Validate it (bindings, capabilities, sheet lineage)
+python gen_application.py lint notes.yaml
 
-# 4. Emit everything (no compilation)
-python gen_application.py build writer.yaml -o gen/ --dry-run
+# 4. See the wiring diagram
+python gen_application.py wires notes.yaml
 
-# 5. Emit for real
-python gen_application.py build writer.yaml -o gen/
+# 5. Emit everything (no compilation)
+python gen_application.py build notes.yaml -o gen/ --dry-run
 
-# 6. Emit and compile the data layer + plugins
-python gen_application.py build writer.yaml -o gen/ --compile
+# 6. Emit for real
+python gen_application.py build notes.yaml -o gen/
+
+# 7. Build a native image
+python gen_application.py build notes.yaml -o gen/ --compile --artifact application_image
 ```
+
+**Requirements:** Python 3.9+, PyYAML.
+**For `--compile`:** a C++20 toolchain (gcc/clang/msvc), CMake, `gen_data_component.py`,
+the cxx processor (`gen_desktop`), and cppux for the selected target.
 
 ---
 
-## CLI Reference
+## 🔌 How binding works
 
-```
-gen_application.py <command> [options]
-```
-
-| Command | Purpose |
-|---------|---------|
-| `build DEFINITION` | Validate, emit all layers, optionally compile |
-| `lint DEFINITION` | Validate only; report errors/warnings |
-| `template` | List or emit a starter definition |
-| `components` | List the component registry |
-| `icons` | List the Material icon registry |
-| `schema` | Print a full annotated schema example |
-
-### `build` options
-
-| Option | Meaning |
-|--------|---------|
-| `-o, --out DIR` | Output directory (default `gen/<name>`) |
-| `--dry-run` | Validate + plan without writing files |
-| `--compile` | Invoke `gen_data_component.py` to build components |
-| `--gdc PATH` | Path to `gen_data_component.py` |
-| `--gcgen PATH` | Path to `gcgen.py` |
-| `--gen-desktop PATH` | Path to the `.ps` bytecode compiler |
-| `--strict` | Treat warnings as errors |
-| `--report text\|json` | Diagnostic output format |
-
-### `template` options
-
-| Option | Meaning |
-|--------|---------|
-| `--kind NAME` | Template to emit (see below) |
-| `--name NAME` | Override `metadata.name` |
-| `-o, --output PATH` | Output file |
-| `--list` | List available templates |
-| `--force` | Overwrite an existing file |
-
----
-
-## YAML Schema
-
-### Top level
-
-```yaml
-apiVersion: genapp/v1
-kind: application
-
-metadata: { name, version, category, description }
-window:   { title, width, height, theme, accent_color }
-layout:   { toolbar, sidebar, statusbar }
-components: [ ... ]
-data:     { ... }
-plugins:  [ ... ]
-scripts:  [ ... ]
-publish:  { views }
-live:     { ... }
-security: { ... }
-search:   { ... }
-ai:       { ... }
-formulas: { ... }
-sync:     { ... }
-stream:   { ... }
-build:    { output, target, compiler, configuration }
-```
-
-### `metadata`
-
-| Key | Type | Notes |
-|-----|------|-------|
-| `name` | string | **Required.** `[a-z][a-z0-9_]{0,63}` |
-| `version` | string | Semantic version |
-| `category` | string | `office` `media` `productivity` `utility` `community` `commerce` `reading` `creative` `information` |
-| `description` | string | Free text |
-
-### `window`
-
-| Key | Default | Notes |
-|-----|---------|-------|
-| `title` | app name | Window title |
-| `width` / `height` | 1280 / 800 | Initial size |
-| `theme` | `modern` | `modern` `classic` `minimal` `dark` |
-| `accent_color` | `#4A90D9` | Accent color |
-
-### `layout.toolbar` — Material-icon toolbar
-
-```yaml
-layout:
-  toolbar:
-    style: ribbon          # ribbon | classic | minimal | adaptive
-    groups:
-      - name: file
-        items:
-          - { id: new,  icon: note_add,    action: new,                 tooltip: "New" }
-          - { id: save, icon: save,        action: "script:autosave" }
-          - { id: chart,icon: bar_chart,   action: "component:graph.render" }
-```
-
-Icons are validated against the built-in Material registry (`gen_application.py icons`).
-
-**Action forms** — how a toolbar item is wired to behavior:
-
-| Form | Dispatches to |
-|------|---------------|
-| `save` | A runtime builtin |
-| `script:autosave` | An inline script named `autosave` |
-| `plugin:calc.sum` | A plugin component method |
-| `component:graph.render` | A composed UI component method |
-
-### `layout.sidebar` / `layout.statusbar`
-
-```yaml
-sidebar:
-  position: left           # left | right
-  width: 260
-  sections:
-    - { name: nav, widget: tree_view, binds_to: project.structure }
-statusbar:
-  items:
-    - { type: label, binds_to: document.word_count }
-```
-
-### `components` — the composition list
+> **The rule: sources name their consumers.** Container wiring lives in the data
+> section. Components declare only behavior. The pack declares a control's data
+> slots once; the app author just names the control.
 
 ```yaml
 components:
-  - { ref: text_editor,   slot: main,   config: { spell_check: true } }
-  - { ref: chart_view,    slot: panel }
-  - { ref: ai_assistant,  slot: panel }
-```
+  - { id: docs,   ref: list_view,   slot: sidebar }
+  - { id: editor, ref: text_editor, slot: main, config: { spell_check: true } }
 
-`slot` is one of `main`, `panel`, `sidebar`, `dialog`, `embedded`, `toolbar`, `statusbar`.
-See the [component library](#component-library) for valid `ref` values.
-
-### `data` — the ubiquitous storage API
-
-```yaml
-data:
-  backend: mapdb           # mapdb|sqlite|postgresql|mysql|memory|csv|json|xml|yaml|ini
-  path: /var/lib/lowl/my_app/
-  schema:
-    tables:
-      documents:
-        columns:
-          - { name: id,      type: uuid, primary_key: true }
-          - { name: title,   type: text }
-          - { name: content, type: blob }
-  memory: { budget_bytes: 128MiB, cache_rows: 50000, eviction: lru, on_overflow: spill }
-  cloud_sync: { enabled: true, provider: s3, sync_mode: bidirectional }
-  secondary: { enabled: false, driver: postgresql, uri: "..." }
-```
-
-This becomes a **gen_container** component with `query`/`execute` plus per-table
-`read_*`/`write_*` ABI methods. Everything else in the app uses it.
-
-### `plugins` — generated plugin components
-
-```yaml
-plugins:
-  - { name: calc,  kind: calculation }
-  - { name: graph, kind: graph }
-  - { name: pos,   kind: pos }
-  - { name: report, kind: reporting, output_type: shared }
-```
-
-`kind` selects sensible default ABI methods:
-
-| Kind | Default ABI |
-|------|-------------|
-| `data_entry` | `validate`, `submit` |
-| `calculation` | `evaluate`, `evaluate_set` |
-| `graph` | `render` |
-| `reporting` | `run_report`, `export` |
-| `pos` | `open_sale`, `add_item`, `take_payment` |
-| `data_set` | `load`, `filter` |
-| `sync` | `push`, `pull`, `resolve_conflict` |
-| `generic` | `run` |
-
-Override with an explicit `methods:`, `sources:`, `transforms:`, `backends:`.
-
-### `scripts` — inline scripting
-
-```yaml
-scripts:
-  - name: autosave
-    ext: .ps               # .ps | .cx | .py | .lowl
-    mode: vm               # vm | hybrid | aot
-    inline: |
-      /autosave script body
-  # or reference an external file:
-  - { name: report_macro, source: scripts/report.ps, mode: vm }
-```
-
-`.ps` scripts are compiled to `.cxb` bytecode when the gen_desktop VM is available.
-
-### `publish` — transformed views
-
-```yaml
-publish:
-  views:
-    - { name: report,  format: xhtml, source: documents, columns: [title, created_at] }
-    - { name: export,  format: xslt,  source: documents, columns: [title] }
-```
-
-`format`: `xhtml` `xslt` `html` `json` `csv` `xml`. XHTML/XSLT views render
-gen_container data for display or reporting.
-
-### `live` — live data interface
-
-```yaml
-live:
-  enabled: true
-  transport: cppux_binary
-  port: 9092
-  rate_hz: 30
-  inputs:  [sensor_a]
-  outputs: [display_state]
-  backpressure: drop_oldest
-```
-
-### `security` — application + document guards
-
-```yaml
-security:
-  allow_clipboard_read: true
-  allow_clipboard_write: true
-  require_auth: false
-  document: { copy: allow, cut: allow, paste: allow, print: allow, watermark: false, drm: false }
-  encryption: { at_rest: false, in_transit: true }
-```
-
-### `search` + `ai`
-
-```yaml
-search: { enabled: true, index_backend: local, fuzzy: true, sources: [data] }
-ai:     { enabled: true, scope: current_dataset, capabilities: [summarize, rewrite] }
-```
-
-AI operates over the **current gen_container dataset**, with local service search
-and optional cloud AI.
-
-### `formulas` — spreadsheet model
-
-```yaml
-formulas:
-  engine: calc
-  functions: [SUM, AVG, COUNT, MIN, MAX, IF, VLOOKUP]
-  sets: [region, quarter]
-  recalc: auto
-  backend: data
-```
-
-### `sync`
-
-```yaml
-sync:
-  enabled: true
-  provider: s3
-  mode: bidirectional
-  conflict_resolution: ask_user
-  schedule: "*/5 * * * *"
-```
-
-### `stream` — binary-stream + web output
-
-```yaml
-stream:
-  enabled: true
-  port: 9091
-  protocol: cppux/v2
-  compression: zstd
-  title: "My App"
-  web_script: scripts/web.ps     # .ps VM web component for gen_webserver
-  web_mount: /app
-```
-
-### `build`
-
-```yaml
-build:
-  output: [glob_component, cppux_plugin, binary_stream, web_component]
-  target: linux          # linux | windows | macos
-  compiler: gcc          # gcc | clang | msvc
-  configuration: Release
-```
-
----
-
-## Component Library
-
-Inspect with `python gen_application.py components`.
-
-| Category | Components |
-|----------|-----------|
-| **layout** | `toolbar` `sidebar` `statusbar` `tab_bar` `split_view` `panel` `dialog` |
-| **editor** | `text_editor` `code_editor` `spreadsheet_editor` `markdown_editor` `form_editor` |
-| **view** | `list_view` `grid_view` `table_view` `tree_view` `calendar_view` `timeline_view` `kanban_view` |
-| **chart** | `chart_view` `graph_renderer` `presentation_view` `map_view` `diagram_view` |
-| **ai** | `ai_assistant` `ai_suggestion_bar` `ai_review_panel` |
-| **nav** | `file_explorer` `search_panel` `version_history` |
-| **pos** | `pos_terminal` `product_grid` `cart_view` `payment_panel` `receipt_view` `inventory_view` |
-| **reading** | `book_reader` `library_view` `annotation_panel` |
-| **community** | `feed_view` `chat_panel` `event_calendar` |
-
-Items marked `[plugin]` are emitted as gen_data_component plugins; `[shell]` items
-are part of the cppux shell chrome.
-
----
-
-## Templates
-
-```bash
-python gen_application.py template --list
-```
-
-| Template | Summary |
-|----------|---------|
-| `word_processor` | Rich text editor with AI + publishing |
-| `spreadsheet` | Formulas, graphs, and reporting |
-| `pos_terminal` | Cart, payment, inventory |
-| `book_reader` | Library + annotations |
-
-```bash
-python gen_application.py template --kind spreadsheet -o sheets.yaml
-```
-
----
-
-## Examples
-
-### Minimal editor
-
-```yaml
-apiVersion: genapp/v1
-kind: application
-metadata: { name: notes, version: 1.0.0, category: office }
-window: { title: "Notes", theme: modern }
-layout:
-  toolbar:
-    style: minimal
-    groups:
-      - name: file
-        items:
-          - { id: save, icon: save, action: save }
-          - { id: find, icon: search, action: "component:search_panel.open" }
-components:
-  - { ref: text_editor, slot: main, config: { spell_check: true } }
 data:
   backend: mapdb
   path: /var/lib/lowl/notes/
   schema:
     tables:
       documents:
+        current: { key: session://current/document_id, set_by: docs.select }
+        controls: [docs]                                   # rowset consumers
         columns:
           - { name: id, type: uuid, primary_key: true }
-          - { name: title, type: text }
-          - { name: content, type: blob }
-build: { output: [cppux_plugin], target: linux, compiler: gcc }
+          - { name: title, type: text, controls: [editor.title, docs.label] }
+          - { name: content, type: blob, control: editor } # default slot
 ```
 
-### Spreadsheet with formulas + reporting
+Read the table and you see the whole data flow: `docs` lists it, selection sets the
+current row, `editor` edits title/content. The generator compiles this single
+declaration site into per-table ABI calls (`read_documents`, `write_documents`),
+UXDOM subscriptions, the currency handler, and a transactional commit pipeline:
+
+```
+validate → write → sheet recalc (same txn) → verify → publish → sync outbox → events
+```
+
+A spec that passes lint **cannot generate an unconnected widget or an ambiguous
+write path.** Non-container sources follow the same principle at their own site:
+sheet cells/ranges declare `controls:`, devices declare `bind:`, verify rules declare
+`controls:`.
+
+---
+
+## 🧩 Packs & cxx templates
+
+Templates, features, and components are **external packs** authored in cxx — the
+Python file is an orchestrator only.
+
+```
+packs/
+  core/                      # layout · editors · views · charts · nav · pos …
+  forms_common/              # contact · address · consent · payment · signature
+  devices_documents/         # camera · scanner · OCR channels
+  devices_payments/          # card reader · barcode/QR
+  solutions/                 # domain compositions (zero core changes)
+```
+
+A component is a typed slot contract plus a cxx generator:
+
+```python
+# packs/core/components/quote_panel/quote.cxx
+from "lib:gen" import gen
+
+def generate():
+    uxdom:
+        panel#quote:
+            row { label "Premium"; value { slot: premium, class: premium } }
+            row { label "Risk";    value { slot: risk } }
+    style:
+        .premium { font-size: 22pt; color: var(accent); }
+        @display(role == audience) { .premium { font-size: 30pt; } }
+```
+
+cxx literals (`form:` `sheet:` `uxdom:` `style:` `on:` `requires`) lower to AOT C++20
+or embedded VM bytecode through the **same host registry**, verified against the same
+`.cxmanifest`. Measure types (`72.5 kg`, `120 mmHg`) are unit-checked at compile time.
+
+---
+
+## 📊 The sheet-directed data engine
+
+Named ranges are **queries with dynamic extent** — they grow and shrink with the
+table. Formula lineage drives physical design:
 
 ```yaml
-apiVersion: genapp/v1
-kind: application
-metadata: { name: sheets, version: 1.0.0, category: office }
-layout:
-  toolbar:
-    style: ribbon
-    groups:
-      - name: calc
-        items:
-          - { id: sum,   icon: functions, action: "plugin:calc.sum" }
-          - { id: chart, icon: bar_chart, action: "component:graph.render" }
-components:
-  - { ref: spreadsheet_editor, slot: main }
-  - { ref: chart_view, slot: panel }
-data:
-  backend: sqlite
-  path: /var/lib/lowl/sheets/
-  schema:
-    tables:
-      sheets:
-        columns:
-          - { name: id, type: uuid, primary_key: true }
-          - { name: cells, type: blob }
-plugins:
-  - { name: calc,   kind: calculation }
-  - { name: graph,  kind: graph }
-  - { name: report, kind: reporting }
-formulas:
-  engine: calc
-  functions: [SUM, AVG, COUNT, MIN, MAX, IF]
-  recalc: auto
-publish:
-  views:
-    - { name: summary, format: xslt, source: sheets }
-build: { output: [cppux_plugin, binary_stream], target: linux, compiler: gcc }
+sheet:
+  name: Underwrite
+  inputs:
+    amount:       "form://loan_terms/amount"
+    rate:         "form://loan_terms/rate"
+    term_years:   "form://loan_terms/term_years"
+    monthly_debt: "form://assets_debts/monthly_debt"
+  cells:
+    B2: { formula: "=PMT(rate/12, term_years*12, -amount)", controls: [uw.payment] }
+    B3: { formula: "=(B2 + monthly_debt) / monthly_gross",  controls: [uw.dti] }
+    B5: { formula: "=IF(AND(B3 <= 0.43, B4 <= 0.80), 'QUALIFY', 'REVIEW')",
+          controls: [uw.verdict] }
+  recalc: on_commit
+  server: { lower: procedures, refresh: "0 2 * * *" }
+```
+
+- **Local:** the advisor selects MapDB hash-index keys, emits SQLite covering indexes,
+  and maintains aggregates incrementally — inside the write transaction.
+- **Server:** the identical cells lower to stored procedures / materialized views /
+  CXScript handlers in GenContainer tables.
+- **Round-trip:** edit the live sheet in `spreadsheet_editor`; changes parse back into
+  the model and regenerate as a diffed migration.
+
+---
+
+## 📚 Examples
+
+| | Application | What it shows |
+|---|---|---|
+| 🟢 Simple | [`notes`](examples/notes.yaml) | Minimal editor — currency, port wiring, dirty-state toolbar |
+| 🟢 Simple | [`tip_calc`](examples/tip_calc.yaml) | Sheet-only, memory backend, computed fields |
+| 🟡 Medium | [`expense_tracker`](examples/expense_tracker.yaml) | Forms, cascading combos, sheet-driven indexes, reporting, sync |
+| 🔴 Complex | [`guardline_auto`](examples/guardline_auto.yaml) | **Car insurance** — FNOL wizard, sheet quoting, OCR VIN verify, customer desk projection, claims backend |
+| 🔴 Complex | [`meridian_lending`](examples/meridian_lending.yaml) | **Lending** — origination wizard, DTI/LTV/PMT underwriting, income OCR verify, e-sign, nightly procedures |
+| 🔴 Complex | [`harbor_realty`](examples/harbor_realty.yaml) | **Real estate** — live CMA over dynamic comps, MLS sync, flyers, office-TV gallery, client portal |
+| 🔴 Complex | [`quickbite_kiosk`](examples/quickbite_kiosk.yaml) | **Restaurant kiosk** — menu/cart/POS, sheet totals, kitchen projection, tokenized payments, offline-first |
+
+Every example is fully wired under the data-anchored model and lint-clean.
+Full architecture walkthroughs live in the [Production Manual](MANUAL.md).
+
+```bash
+python gen_application.py lint examples/*.yaml
+python gen_application.py build examples/quickbite_kiosk.yaml -o gen/ --compile \
+    --artifact application_image --target linux --compiler gcc
 ```
 
 ---
 
-## Output Structure
+## ⌨️ CLI
+
+```
+gen_application.py <command> [options]
+```
+
+| Command | Purpose |
+|---|---|
+| `build DEFINITION` | Validate, resolve packs, execute cxx templates, emit, optionally compile |
+| `lint DEFINITION...` | Validate bindings, capabilities, sheet lineage |
+| `wires DEFINITION` | Print the wiring diagram (source → controls, access, currency) |
+| `template` | List or emit a starter definition |
+| `components` | List the merged registry with pack provenance |
+| `icons` | List/search the Material icon registry |
+| `schema` | Print the annotated schema (whole or one section) |
+| `pack` | `list` · `show` · `verify` · `install` |
+| `cxx` | `compile FILE [--mode aot\|vm]` · `check FILE` |
+
+**Key `build` flags:** `-o/--out` · `--dry-run` · `--compile` · `--artifact KIND`
+(repeatable) · `--target linux|windows|macos` · `--compiler gcc|clang|msvc` ·
+`--configuration` · `--pack-path` · `--gdc/--gcgen/--gen-desktop PATH` · `--jobs N` ·
+`--no-cache` · `--strict` · `--report text|json`
+
+| Exit | Meaning | | Exit | Meaning |
+|---|---|---|---|---|
+| 0 | success | | 6 | emission failed |
+| 1 | validation failed | | 10 | missing dependency |
+| 2 | usage error | | 11 | pack resolution failed |
+| 4 | build/compile failed | | | |
+
+---
+
+## 📄 The YAML format
+
+```yaml
+apiVersion: genapp/v2
+kind: application
+
+metadata:   { name, version, category, description, author, license, icon }
+window:     { title, width, height, theme, accent_color, resizable }
+layout:     { toolbar, sidebar, statusbar }
+packs:      [ { id, version, path } ]
+requires:   { capability: { optional, fallback } }
+components: [ { id, ref, slot, config, events } ]
+data:       { backend, path, uri, schema, memory, advisor, secondary, cloud_sync }
+plugins:    [ { name, kind, methods, sources, transforms } ]
+scripts:    [ { name, ext: .cx|.ps|.py|.lowl, mode: aot|vm|hybrid, inline|source } ]
+forms:      [ { name, table, mode, key, fields, validate, on_commit } ]
+flows:      [ { name, kind: wizard|checklist|pipeline, steps, branch, on_complete } ]
+devices:    [ { class, id, bind, transport, manual_override, provenance } ]
+verify:     [ { name, channel, field, comparator, policy, controls } ]
+displays:   { profiles, projections }
+sheet:      { name, inputs, ranges, cells, computed_columns, recalc, server }
+publish:    { views: [ { name, format, kind, source, trigger } ] }
+live:       { enabled, transport, port, rate_hz, backpressure }
+security:   { require_auth, auth, document, encryption, audit, privacy }
+search:     { enabled, index_backend, fuzzy, sources }
+ai:         { enabled, provider, scope, capabilities, channels }
+sync:       { enabled, provider, endpoint, mode, conflict_resolution, policy, outbox }
+stream:     { enabled, port, protocol, compression, web_mount }
+build:      { artifacts: [ { kind, target, compiler, link, scripts, package } ] }
+```
+
+**Action grammar:** `<builtin>` · `script:<name>` · `plugin:<name>.<method>` ·
+`component:<id>.<method>` · `form:<name>.<verb>` · `flow:<name>.<verb>` ·
+`sheet:<model>.<op>` · `display:<profile>.<op>` · `set:<uri>=<expr>`
+
+**Binding URIs:** `container://` · `sheet://Model!ref` · `form://form/field` ·
+`component://id/slot` · `device://class/channel` · `ai://cap(channel)` ·
+`flow://name/key` · `session://key` · `spec://path`
+
+Every option, default, and validation rule is documented verbosely in the
+[Production Manual](MANUAL.md). `genapp/v1` specs build unchanged with migration warnings.
+
+---
+
+## 🗂️ Output structure
 
 ```
 gen/<name>/
-  app_manifest.json              # generator, spec hash, feature map
-  data/<name>_data.yaml          # gen_container data layer definition
-  plugins/<plugin>.yaml          # one definition per plugin
-  ui/<name>_shell.hpp            # cppux shell header
-  ui/<name>_shell.cpp            # shell + Material toolbar + dispatch
-  ui/<name>_icons.json           # icons used by this app
-  scripts/*.ps, *.cx             # inline scripts
-  scripts/*.cxb                  # compiled bytecode (if VM present)
-  publish/*.xhtml, *.xslt        # publishing views
-  publish/publish.json           # publishing manifest
-  live/live.json                 # live data interface
-  security/security.json         # security policy
-  search/search.json             # search + AI config
-  formulas/formulas.json         # formula model
-  sync/sync.json                 # sync framework
-  stream/<name>_stream.yaml      # binary-stream server definition
-  stream/<name>_web.json         # .ps web component descriptor
-  build/                         # compiled output (with --compile)
+  app_manifest.json         # spec hash, pack provenance, capability resolution, artifacts
+  data/<name>_data.yaml     # gen_container definition (advisor-applied)
+  plugins/*.yaml
+  uxdom/*.uxd  styles/*.cxs
+  ui/<name>_shell.hpp/.cpp  # loader shell: window + dispatch + uxdom.load
+  scripts/*.cx *.cxb *.gen.cpp
+  forms/*.form.yaml  flows/*.flow.yaml
+  sheet/<name>_sheet.yaml  sheet/lineage.json  sheet/advisor.json  sheet/wiring.json
+  devices/  verify/  displays/
+  publish/*  live/  security/  search/  sync/  stream/
+  server/procedures.sql  server/views.sql  server/handlers/*.cx
+  artifacts/<kind>-<target>/
 ```
 
----
-
-## Integration
+## 🔗 Integration
 
 | With | How |
-|------|-----|
-| **gen_data_component** | `--compile` builds `data/` and each `plugins/*.yaml` |
+|---|---|
+| **gen_data_component** | `--compile` builds `data/` and each plugin |
 | **gen_container** | Every feature reads/writes through the generated data layer |
-| **genetic_cipher** | Set `security.encryption.cipher_component` for sealed storage |
-| **cppux** | The generated `ui/` shell is a cppux application |
-| **gen_webserver** | `stream/` emits a gen_webserver definition for binary-stream + `.ps` web serving |
-| **gen_desktop** | Used to compile `.ps` scripts to `.cxb` bytecode |
+| **genetic_cipher** | `sealed` columns, sealed components, encrypted output |
+| **cppux** | Images link it; backends project surfaces to it; plugins load into it |
+| **gen_desktop / cxx** | AOT lowering, `.cxb` bytecode, embedded VM, `.cxmanifest` verification |
+| **gen_webserver** | Backend web mounts; CXScript handlers in GenContainer tables |
+| **gen_kernel** | `package: appliance` payload manifests |
 
----
+## 🩺 Diagnostics
 
-## Exit Codes
+| Block | Area |
+|---|---|
+| `A0xx` | Spec / validation |
+| `A1xx` | Pack resolution |
+| `A2xx` | cxx compile |
+| `A3xx` | Bindings / sheet (unresolved control, type mismatch, ambiguous write path…) |
+| `A4xx` | Capabilities / devices |
+| `A5xx` | Displays |
+| `A6xx` | Artifacts / link / package |
 
-| Code | Meaning |
-|------|---------|
-| 0 | Success |
-| 1 | Validation failed |
-| 2 | Usage error |
-| 4 | Build/compile failed |
-| 6 | Emission failed |
-| 10 | Missing dependency |
+`lint --report json` emits machine-readable `{code, level, message, path, pack}`.
 
-Diagnostic codes (`A0xx`) are reported by `lint` and `build`; use `--report json`
-for machine-readable output.
-
----
-
-## Contributing
+## 🤝 Contributing
 
 Pull requests welcome. Validate before submitting:
 
 ```bash
 python gen_application.py lint examples/*.yaml
+python gen_application.py pack verify packs/*
 ```
 
----
+New components and templates belong in **packs**, not in `gen_application.py` —
+the core contains only contracts and lowering rules.
 
-## License
+## 📜 License
 
-MIT &mdash; see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).
 
----
-
-## Related
+## 🔭 Related
 
 | Project | Description |
-|---------|-------------|
-| [gen_data_component](https://github.com/amatarazzoconsulting/gen_data_component) | YAML &rarr; C++ data components + gen_container |
+|---|---|
+| [gen_data_component](https://github.com/amatarazzoconsulting/gen_data_component) | YAML → C++ data components + gen_container |
 | [genetic_cipher](https://github.com/amatarazzoconsulting/genetic_cipher) | Sealed cipher components |
 | [gen_kernel](https://github.com/amatarazzoconsulting/gen_kernel) | YAML-driven OS build factory |
 | [gen_webserver](https://github.com/amatarazzoconsulting/gen_webserver) | YAML-driven web server factory |
-| [cppux](https://github.com/amatarazzoconsulting/cppux) | Cross-platform C++ GUI runtime |
+| [gen_desktop](https://github.com/amatarazzoconsulting/gen_desktop) | Desktop builder + CXScript / embedded VM |
 
 ---
 
-<p align="center">
-  <sub>Part of the GenContainer family &middot; &copy; 2026 Anthony Matarazzo</sub>
-</p>
+<div align="center">
+
+**Part of the GenContainer family · © 2026 Anthony Matarazzo**
+
+*Sources name their consumers. One definition, every layer, any screen.*
+
+</div>
 ```
-
-This README is written directly against what `gen_application.py` actually implements:
-
-- **Accurate CLI** — `build`, `lint`, `template`, `components`, `icons`, `schema` with their real flags.
-- **Honest pipeline** — clearly states it *emits* definitions/source and only compiles with `--compile` via `gen_data_component.py`.
-- **Complete schema** — every YAML section the code reads, with valid values and defaults matching `validate_app`.
-- **The four action forms** (`builtin` / `script:` / `plugin:` / `component:`) that drive the toolbar event model.
-- **Real output structure** matching what `emit_all` writes.
-- **Templates and component registry** pulled from the actual `TEMPLATES` and `COMPONENT_REGISTRY` dictionaries.
-
-Want me to also drop in a matching `assets/` note (for the logo referenced in badges) or generate the four template files as separate `examples/*.yaml` so the repo has runnable samples on the front page?
