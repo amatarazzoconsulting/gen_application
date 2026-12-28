@@ -2,9 +2,9 @@
 
 # gen_application
 
-**YAML is the capability manifest. `.ps` is the application. The compiler proves the second lives inside the first.**
+**YAML grants. `.ps` builds. The compiler proves the program stays inside the envelope.**
 
-![version](https://img.shields.io/badge/gen__application-3.0.0-blue)
+![version](https://img.shields.io/badge/gen__application-3.1.0-blue)
 ![schema](https://img.shields.io/badge/schema-genapp%2Fv3-informational)
 ![packs](https://img.shields.io/badge/packs-genpack%2Fv1-informational)
 ![python](https://img.shields.io/badge/python-3.9%2B-3776ab)
@@ -31,31 +31,33 @@
 
 `gen_application.py` builds complete applications from one file with two halves:
 
-- **The YAML envelope declares grants** — the data sources, the components the app may use, the devices it may touch, the rendering functions, the I/O channels, and the sandbox ceilings (directories, memory, network, API surface).
-- **The embedded `.ps` program is the application** — the window, the toolbar, the views, the forms, the flows, the events, the style, the sound and haptics, and the secondary-display projections.
+- **The YAML envelope declares grants** — data sources, component allowlists, devices, rendering functions, I/O channels, and sandbox ceilings.
+- **The embedded `.ps` program is the application** — window, toolbar, views, forms, flows, events, style, sound, haptics, and projections.
 
-The compiler parses both, proves that everything the program requests is contained in the grants, and emits the full application. With `--compile` it produces a **native application image linked against cppux for the selected OS**, or a **cppux backend service** that projects the same app to any frontend.
+The compiler parses both, proves containment, and emits the full application. With `--compile` it produces a **native image linked against cppux** or a **backend service** that projects the same app to any frontend.
 
 ```
 application.yaml
 │
-├─ GRANTS ────── data sources · component allowlist · devices · render · io
-│                sandbox ceiling · vault · security
-├─ POLICY ────── sheet engine · sync · publish · search · ai
-└─ source: ───── THE APPLICATION (.ps)
-                   window · toolbar · view · style · forms · flows
-                   events · sound · haptics · projections · rendering
+├─ GRANTS ────── data · components · devices · render · io · sandbox · vault
+├─ POLICY ────── sheet · sync · publish · search · ai
+└─ source: ───── .ps program (auto-imported from grants)
 │
 ▼ compile
 grants.json · sandbox/profile.json · uxdom/ · styles/ · ui/ · app.ps[b]
 artifacts/<kind>-<target>/
 ```
 
-### The one invariant
+### v3.1: smaller programs, smarter sheets
+
+| Change | Effect |
+|---|---|
+| **Auto-imports** | Modules in `sandbox.api.allow` are implicitly available in `.ps` under short aliases. No explicit `from "lib:X" import Y` needed. Containment still enforced. |
+| **Object-oriented sheets** | Sheets accept `model:`, `source:`, `stream:` keys. Ranges are objects with `filter:`/`query:`. `stream: true` enables incremental recalc via container change events. Computed columns bind back to the data stream. |
+
+### The invariant
 
 > **YAML grants, `.ps` strategizes.** A program may *narrow* its grants, never *widen* them.
-
-That single rule turns the YAML into an auditable, signable capability manifest, and makes the program's reach **provable at compile time** and **enforced again at runtime** — a restricted VM registry in `vm` mode, or an OS sandbox profile (seccomp/landlock, optionally eBPF) in `aot` mode.
 
 ### Two languages, two jobs
 
@@ -64,17 +66,15 @@ That single rule turns the YAML into an auditable, signable capability manifest,
 | **`.ps`** | Applications — interface, experience, events, projections | `aot` · `vm` · `hybrid` |
 | **cxx** | Components, system modules, pack templates | `aot` · `vm` · `hybrid` |
 
-Both lower through the same processor and host registry, verified against the same `.cxmanifest`.
-
 ## Why use it
 
-- **Provable security.** The program cannot reach past the envelope; the compiler says so with codes, and the runtime enforces it.
-- **The `.ps` is the renderer.** Window, toolbar, views, forms, flows, style, drawing — all authored in code, not abstracted into config.
-- **One storage API.** Every feature reads and writes through the same gen_container component — MapDB, SQLite, PostgreSQL, files, or system-backed virtual tables.
-- **The spreadsheet directs the database.** Dynamic ranges declare the workload; an advisor derives indexes and incremental aggregates locally, stored procedures and views on the server.
-- **Security is a layer, not a rewrite.** Add a vault and seal columns without touching the UI.
-- **One definition, two artifacts.** Native image or headless backend — semantics never change, only the physical profile.
-- **Multi-display is a projection.** The same data re-styled for a customer or wall screen with its own fonts, colors, and spacing.
+- **Provable security.** Compile-time containment proof (A7xx) + runtime enforcement (restricted VM registry or OS sandbox profile).
+- **Smaller programs.** Auto-imports eliminate boilerplate; OO sheets integrate directly with the data stream.
+- **The `.ps` is the renderer.** Window, toolbar, views, forms, flows, style, drawing — all authored in code.
+- **One storage API.** MapDB, SQLite, PostgreSQL, files, or system-backed virtual tables through gen_container.
+- **Sheet-directed database.** Dynamic ranges declare workload; advisor derives indexes and incremental aggregates.
+- **Vault as a layer.** Seal columns without touching the UI.
+- **Multi-display projections.** Same data, re-styled per output with fonts, colors, spacing transforms.
 
 ---
 
@@ -82,39 +82,24 @@ Both lower through the same processor and host registry, verified against the sa
 
 ```bash
 git clone https://github.com/amatarazzoconsulting/gen_application.git
-cd gen_application
-pip install pyyaml
+cd gen_application && pip install pyyaml
 
-# 1. See what's available
 python gen_application.py template --list
-python gen_application.py components
-
-# 2. Generate a starter definition
 python gen_application.py template --kind notes -o notes.yaml
-
-# 3. Validate + capability check
 python gen_application.py lint notes.yaml
-
-# 4. Inspect what the app is allowed to touch
 python gen_application.py grants notes.yaml
-python gen_application.py sandbox notes.yaml
 python gen_application.py wires notes.yaml
-
-# 5. Emit everything (no compilation)
 python gen_application.py build notes.yaml -o gen/ --dry-run
-
-# 6. Build a native image
 python gen_application.py build notes.yaml -o gen/ --compile --artifact application_image
 ```
 
-**Requirements:** Python 3.9+, PyYAML.
-**For `--compile`:** C++20 toolchain, CMake, `gen_data_component.py`, the `.ps`/cxx processor (`gen-desktop`), and cppux for the target.
+**Requirements:** Python 3.9+, PyYAML. **For `--compile`:** C++20 toolchain, CMake, `gen_data_component.py`, `gen-desktop`, cppux.
 
 ---
 
 ## Simple example — `notes`
 
-A minimal editor. The YAML grants one MapDB source, three components, a strict sandbox, and a vault. The `.ps` builds the whole interface. The program imports only three modules, calls only the granted functions, and writes only inside the granted directory.
+No explicit imports. Vault seals content. Strict sandbox. The entire interface lives in `.ps`.
 
 ```yaml
 apiVersion: genapp/v3
@@ -136,9 +121,7 @@ components: [text_editor, list_view, search_panel]
 
 render: { backends: [vector, glyph, blit], functions: [path, fill, text_run, clip],
           gpu: false, fonts: embedded }
-io:
-  input: [keyboard, pointer]
-  output: { displays: [hdmi-0], audio: { channels: 2, sample_rate: 48000 } }
+io: { input: [keyboard, pointer], output: { displays: [hdmi-0], audio: { channels: 2, sample_rate: 48000 } } }
 
 sandbox:
   profile: strict
@@ -170,9 +153,7 @@ source:
   mode: aot
   entry: main
   inline: |
-    from "lib:gen-container" import container
-    from "lib:gen-session" import session
-    from "lib:cppux-uxdom" import ux
+    # container, session, ux auto-imported from sandbox.api.allow
 
     strategy:
         memory: { cache_rows: 12000, eviction: lru }
@@ -189,14 +170,8 @@ source:
                 item save { icon: save, action: do_save, enabled_when: "editor.dirty" }
                 item find { icon: search, action: finder.open }
         view:
-            sidebar: list_view#docs {
-                items: "container://documents",
-                label: "container://documents/title"
-            }
-            main: text_editor#editor {
-                title: "container://documents/title",
-                content: "container://documents/content"
-            }
+            sidebar: list_view#docs { items: "container://documents", label: "container://documents/title" }
+            main: text_editor#editor { title: "container://documents/title", content: "container://documents/content" }
             dialog: search_panel#finder { results: "container://documents" }
             statusbar: label { text: "component://editor/word_count" }
         style:
@@ -235,7 +210,7 @@ build:
 
 ## Medium example — expense tracker
 
-A step up: two related tables, a data-entry form with a dynamic category combo and validation, a sheet that computes monthly totals, a chart bound to a range, a **secondary display projection** with its own transform, plus publishing, sync, and a receipt camera. This is the shape most data-system applications take.
+Two tables, dynamic combo, **OO sheet** (`model: AggregateSheet`, `source: expenses`, `stream: true`), chart bound to a range, secondary display projection with transform, publishing, sync, sealed receipts.
 
 ```yaml
 apiVersion: genapp/v3
@@ -313,13 +288,18 @@ security:
 
 sheet:
   name: Spend
+  model: AggregateSheet          # OO sheet type
+  source: expenses               # primary container table
+  stream: true                   # incremental recalc on container change events
   ranges:
-    ThisMonth: container.query("SELECT * FROM expenses WHERE date >= date('now','start of month')")
-    ByCategory: container.query("SELECT category_id, SUM(amount) AS total FROM expenses GROUP BY category_id")
+    ThisMonth: { filter: "date >= date('now','start of month')" }
+    ByCategory: { query: "SELECT category_id, SUM(amount) AS total FROM expenses GROUP BY category_id" }
   cells:
     B2: "=SUM(ThisMonth[amount])"
     B3: "=COUNT(ThisMonth[id])"
     B4: "=AVG(ThisMonth[amount])"
+  computed_columns:
+    expenses.monthly_total: "=B2"
   functions: [SUM, COUNT, AVG]
   recalc: on_commit
 
@@ -341,11 +321,7 @@ source:
   mode: aot
   entry: main
   inline: |
-    from "lib:gen-container" import container
-    from "lib:gen-session" import session
-    from "lib:gen-sheet" import sheet
-    from "lib:cppux-uxdom" import ux
-    from "lib:cppux-display" import display
+    # container, session, sheet, ux, display auto-imported from sandbox.api.allow
 
     strategy:
         memory: { cache_rows: 20000, eviction: lru }
@@ -449,57 +425,50 @@ build:
     - { kind: cppux_backend, host: cppux/v2, serve: gen_webserver }
 ```
 
-**What this shows:** a read-only lookup table feeding a dynamic combo, a writable transactional table, sealed receipts under a vault, a sheet that recalculates on commit and drives both a panel and a wall display, and publishing + sync for reporting. Everything the `.ps` touches is contained in the grants.
-
 ---
 
 ## 📚 More examples
 
 | Tier | Application | Demonstrates |
 |---|---|---|
-| Simple | `notes` | Grants, `.ps` UI, vault sealing, strict sandbox |
-| Simple | `tip_calc` | Sheet-only calculator, memory backend |
-| Medium | `expense_tracker` | Forms, dynamic combo, sheet totals, projection, sync |
-| System | `file_explorer` | Virtual tables over `lib:cppux-fs`, file ops in `.ps` |
+| Simple | `notes` | Auto-imports, vault, strict sandbox |
+| Medium | `expense_tracker` | OO sheet, dynamic combo, projection, sync |
+| System | `file_explorer` | Virtual tables over `lib:cppux-fs` |
 | Complex | `quickbite_pos` | Image grid, condensed ticket, touch ringing, customer display transform |
-| Suite | `packs/os_suite` | dictionary · encyclopedia · ai_assistant · web_search · calculator · sheets · mail · contacts · photos · video_maker · daw |
+| Suite | `packs/os_suite` | dictionary · encyclopedia · ai · search · calculator · sheets · mail · contacts · photos · video_maker · daw |
 
-Full definitions live in `examples/`.
+Full definitions in `examples/`.
 
 ---
 
-## 🗂️ The two artifacts
+## 🗂️ Artifacts
 
 | | `application_image` | `cppux_backend` |
 |---|---|---|
-| What | Self-contained native app, cppux linked for the selected OS | Headless core; cppux is the presentation tier |
-| Presentation | In-process render | `cppux/v2` binary stream + gen_webserver mount |
+| What | Native app, cppux linked for selected OS | Headless core; cppux presentation tier |
+| Presentation | In-process render | `cppux/v2` stream + gen_webserver mount |
 | Data posture | Local-first + optional sync | Central store; thin frontends |
-| Sheet lowers to | MapDB index keys · SQLite indexes · incremental aggregates | SQL views · stored procedures · handler tables |
+| Sheet lowers to | Indexes · incremental aggregates | Views · procedures · handler tables |
 | Packaging | `portable appimage msi app_bundle appliance` | Service bundle + web definition |
 
-Also available: `cppux_plugin`, `glob_component` (sealed), `binary_stream`, `web_component`.
+Also: `cppux_plugin`, `glob_component` (sealed), `binary_stream`, `web_component`.
 
 ---
 
 ## ⌨️ CLI
 
-```
-gen_application.py <command> [options]
-```
-
 | Command | Purpose |
 |---|---|
 | `build DEFINITION` | Validate, capability-check, emit, optionally compile |
 | `lint DEFINITION...` | Validate only |
-| `grants DEFINITION` | Print the resolved grant set + what the `.ps` actually uses |
-| `sandbox DEFINITION` | Print the effective OS sandbox profile |
-| `wires DEFINITION` | Print the wiring diagram (tables, displays, transforms) |
-| `template` | List or emit a starter definition |
+| `grants DEFINITION` | Resolved grant set + auto-imports + actual usage |
+| `sandbox DEFINITION` | Effective OS sandbox profile |
+| `wires DEFINITION` | Wiring diagram (tables, displays, transforms, OO sheet metadata) |
+| `template` | List or emit starter definitions |
 | `components` / `icons` / `schema` | Registries and annotated schema |
 | `pack` | `list` · `install` |
 | `ps` | `compile FILE [--mode aot\|vm]` · `check FILE --yaml GRANTS` |
-| `migrate` | Lift a `genapp/v2` spec to `genapp/v3` |
+| `migrate` | Lift `genapp/v2` → `genapp/v3` |
 
 **Key `build` flags:** `-o/--out` · `--dry-run` · `--compile` · `--artifact KIND` · `--mode aot|vm|hybrid` · `--gdc/--gcgen/--gen-desktop` · `--jobs` · `--strict` · `--report text|json`
 
@@ -515,12 +484,12 @@ gen_application.py <command> [options]
 ## 📄 The format
 
 ```yaml
-apiVersion: genapp/v3          # required
-kind: application              # required
+apiVersion: genapp/v3
+kind: application
 
 # GRANTS
-data:        [ source, ... ]   # list of sources, or { sources: [...] }
-components:  [ ref, ... ]      # allowlist, or { allow: [...], deny: [...] }
+data:        [ source, ... ]       # bare list or { sources: [...] }
+components:  [ ref, ... ]          # bare allowlist or { allow: [...], deny: [...] }
 devices:     [ ... ]
 render:      { backends, functions, gpu, fonts }
 io:          { input, output: { displays, audio, haptics, print } }
@@ -529,29 +498,59 @@ security:    { ... }
 vault:       { ... }
 
 # POLICY
-sheet:  { name, inputs, ranges, cells, computed_columns, recalc, server }
-sync:   { ... }   publish: { ... }   search: { ... }   ai: { ... }
+sheet:  { name, model, source, stream, ranges, cells, computed_columns, recalc, server }
+sync / publish / search / ai: { ... }
 
-# THE APPLICATION
+# APPLICATION
 source:
   language: ps
-  mode: aot                    # aot | vm | hybrid
+  mode: aot                        # aot | vm | hybrid
   entry: main
-  inline: |
+  inline: |                        # or bare scalar: source: |
     ...the .ps program...
 
 build:
   artifacts: [ { kind, target, compiler, link, package }, ... ]
 ```
 
-**Locked flattenings:** `data:` may be a bare list of sources; `components:` may be a bare allowlist; `source:` may be a bare block scalar.
+### Auto-import alias table
 
-### The `.ps` blocks
+Every module in `sandbox.api.allow` is implicitly available in `.ps`:
+
+| Grant | Alias | | Grant | Alias |
+|---|---|---|---|---|
+| `lib:gen-container` | `container` | | `lib:cppux-audio` | `audio` |
+| `lib:gen-session` | `session` | | `lib:cppux-haptic` | `haptic` |
+| `lib:gen-sheet` | `sheet` | | `lib:cppux-fs` | `fs` |
+| `lib:gen-sec` | `sec` | | `lib:cppux-pkg` | `pkg` |
+| `lib:gen-ai` | `ai` | | `lib:cppux-http` | `http` |
+| `lib:gen-sync` | `sync` | | `lib:cppux-media` | `media` |
+| `lib:cppux-uxdom` | `ux` | | `lib:cppux-mail` | `mail` |
+| `lib:cppux-display` | `display` | | `lib:cppux-midi` | `midi` |
+| `lib:cppux-render` | `render` | | `lib:cppux-dict` | `dict` |
+| `lib:cppux-corpus` | `corpus` | | `lib:cppux-netinfo` | `netinfo` |
+| `lib:cppux-sysinfo` | `sysinfo` | | | |
+
+Explicit `from "lib:X" import Y` still works and overrides the alias. Containment checks usage, not import statements.
+
+### OO sheet keys
+
+| Key | Type | Meaning |
+|---|---|---|
+| `model` | string | Sheet object type (`AggregateSheet`, `PivotSheet`, `TimeSeriesSheet`, `FormulaSheet`, or pack-provided) |
+| `source` | string | Primary container table; ranges without explicit `query:` inherit from this |
+| `stream` | bool | Register as container change listener for incremental recalc |
+| `ranges.<name>` | string \| `{filter:, query:, source:, transform:}` | Bare string or object form |
+| `computed_columns` | map | Derived values written back to container (`table.column: "=formula"`) |
+
+Flat v3.0 syntax (`ranges: { Name: "container.query(...)" }`) still accepted.
+
+### `.ps` blocks
 
 | Block | Purpose |
 |---|---|
-| `strategy:` | Narrows sandbox/memory/api/dirs **within** the YAML ceilings |
-| `app:` | `window` · `toolbar` · `view` · `style` — the interface |
+| `strategy:` | Narrows sandbox/memory/api/dirs within YAML ceilings |
+| `app:` | `window` · `toolbar` · `view` · `style` |
 | `form <name>:` | Fields, validation, commit |
 | `flow <name>:` | Wizards, checklists, pipelines |
 | `on <event>:` / `def <name>():` | Handlers and procedures |
@@ -568,15 +567,13 @@ build:
 | `A0xx` | Spec / validation |
 | `A1xx` | Pack resolution |
 | `A2xx` | `.ps`/cxx execution |
-| `A3xx` | Bindings (unresolved table/column/source) |
+| `A3xx` | Bindings |
 | `A4xx` | Capabilities / devices |
 | `A5xx` | Displays |
 | `A6xx` | Artifacts / link / package |
-| **`A7xx`** | **Containment** — import outside allowlist, denied function, disallowed component/slot, ungranted binding, write to read-only, ungranted device/display/render/io, strategy widening a ceiling, ungranted directory, network outside egress, memory over budget, sound/haptic over limits |
+| **`A7xx`** | **Containment** — import outside allowlist, denied function, disallowed component/slot, ungranted binding, write to read-only, ungranted device/display/render/io, strategy widening, directory outside roots, network outside egress, memory over budget, sound/haptic over limits |
 
-`A7xx` are errors under `profile: strict`. `lint --report json` is machine-readable for CI.
-
-**Runtime:** `vm` mode registers only granted natives in the host registry and meters memory/timers/directories; `aot` mode emits an OS sandbox profile (seccomp-bpf + landlock on Linux) and optionally an eBPF policy for the gen_kernel System JIT layer. Compile-time proof, runtime confinement, one declaration.
+**Runtime:** `vm` → restricted host registry + metered resources. `aot` → OS sandbox profile (seccomp-bpf + landlock) + optional eBPF policy for gen_kernel. Compile-time proof, runtime confinement, one declaration.
 
 ---
 
@@ -584,17 +581,17 @@ build:
 
 | With | How |
 |---|---|
-| **gen_data_component** | `--compile` builds the data layer from `data:` |
-| **gen_container** | One storage API for every feature |
-| **genetic_cipher / gcgen** | Vault envelope, sealed columns, sealed artifacts, key sealing |
-| **cppux** | Images link it; backends project surfaces to it |
+| **gen_data_component** | `--compile` builds data layer from `data:` |
+| **gen_container** | One storage API; OO sheets integrate via `stream: true` |
+| **genetic_cipher / gcgen** | Vault envelope, sealed columns, sealed artifacts |
+| **cppux** | Images link it; backends project surfaces |
 | **gen_desktop** | `.ps`/cxx AOT lowering, `.cxb` bytecode, embedded VM |
 | **gen_webserver** | Backend web mounts, handler tables |
-| **gen_kernel** | `package: appliance` payloads |
+| **gen_kernel** | `package: appliance` payloads, eBPF policy integration |
 
 ## 🤝 Contributing
 
-Pull requests welcome. New components and templates belong in **packs**, not in `gen_application.py` — the core contains only contracts and lowering rules. Validate before submitting:
+New components and templates belong in **packs**. Validate before submitting:
 
 ```bash
 python gen_application.py lint examples/*.yaml --strict
@@ -610,10 +607,10 @@ MIT — see [LICENSE](LICENSE).
 | Project | Description |
 |---|---|
 | [gen_data_component](https://github.com/amatarazzoconsulting/gen_data_component) | YAML → C++ data components + gen_container |
-| [genetic_cipher](https://github.com/amatarazzoconsulting/genetic_cipher) | Sealed cipher components |
+| [genetic_cipher](https://github.com/amatarazzoconsulting/genetic_cipher) | Sealed cipher components (CNSA 2.0) |
 | [gen_kernel](https://github.com/amatarazzoconsulting/gen_kernel) | YAML-driven OS build factory |
 | [gen_webserver](https://github.com/amatarazzoconsulting/gen_webserver) | YAML-driven web server factory |
-| [gen_desktop](https://github.com/amatarazzoconsulting/gen_desktop) | Desktop builder + CXScript / `.ps` embedded VM |
+| [gen_desktop](https://github.com/amatarazzoconsulting/gen_desktop) | Desktop builder + `.ps`/cxx embedded VM |
 
 ---
 
@@ -621,7 +618,7 @@ MIT — see [LICENSE](LICENSE).
 
 **Part of the GenContainer family · © 2026 Anthony Matarazzo**
 
-*YAML grants, `.ps` strategizes. One definition, every layer, any screen.*
+*YAML grants. `.ps` builds. One definition, every layer, any screen.*
 
 </div>
 ```
