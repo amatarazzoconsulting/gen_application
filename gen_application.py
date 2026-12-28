@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
 # =============================================================================
-# gen_application.py — application factory (genapp/v3)
+# gen_application.py — application factory (genapp/v3.1)
 #
-#   YAML envelope = GRANTS   (data sources, component allowlist, devices,
-#                             render, io, sandbox ceiling, vault, security)
-#                   + POLICY (sheet engine, sync, publish, search, ai)
-#   .ps program   = THE APPLICATION (window/toolbar/view/style, forms, flows,
-#                             events, sound, haptics, projections, rendering)
+#   v3.1 changes from v3.0:
+#     1. Auto-imports: sandbox.api.allow modules are implicitly available in .ps
+#        under short aliases. Explicit imports optional. Containment still enforced.
+#     2. Object-oriented sheets: model/source/stream keys, ranges as objects,
+#        computed_columns bind back to container, incremental recalc via stream.
 #
-#   Invariant: YAML grants, .ps strategizes. A program may narrow its grants,
-#   never widen them. The compiler proves containment (A7xx) and the runtime
-#   enforces it again (restricted VM registry / OS sandbox profile).
-#
-#   Languages: cxx = components/system/packs · .ps = applications
-#   Compile:   aot (no VM, OS profile) · vm (.cxb + restricted registry) · hybrid
+#   YAML envelope = GRANTS + POLICY
+#   .ps program   = THE APPLICATION
+#   Invariant: YAML grants, .ps strategizes. Never widen.
 #
 # Part of the GenContainer family · (c) 2026 Anthony Matarazzo · MIT
 # =============================================================================
@@ -36,7 +33,7 @@ except ImportError:
     print("gen_application: PyYAML required (pip install pyyaml)", file=sys.stderr)
     sys.exit(10)
 
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 SCHEMA = "genapp/v3"
 PACK_SCHEMA = "genpack/v1"
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -50,7 +47,36 @@ EXIT_DEPENDENCY = 10
 EXIT_PACK = 11
 
 # ---------------------------------------------------------------------------
-# 1. Diagnostics
+# Auto-import alias table: sandbox module → .ps short alias
+# ---------------------------------------------------------------------------
+AUTO_IMPORT_ALIASES: Dict[str, str] = {
+    "gen-container": "container",
+    "gen-session": "session",
+    "gen-sheet": "sheet",
+    "gen-sec": "sec",
+    "gen-ai": "ai",
+    "gen-sync": "sync",
+    "cppux-uxdom": "ux",
+    "cppux-display": "display",
+    "cppux-audio": "audio",
+    "cppux-haptic": "haptic",
+    "cppux-fs": "fs",
+    "cppux-pkg": "pkg",
+    "cppux-sysinfo": "sysinfo",
+    "cppux-http": "http",
+    "cppux-media": "media",
+    "cppux-mail": "mail",
+    "cppux-midi": "midi",
+    "cppux-render": "render",
+    "cppux-dict": "dict",
+    "cppux-corpus": "corpus",
+    "cppux-netinfo": "netinfo",
+}
+
+SYSTEM_MODULES = set(AUTO_IMPORT_ALIASES.keys())
+
+# ---------------------------------------------------------------------------
+# Diagnostics
 # ---------------------------------------------------------------------------
 
 class Fail(Exception):
@@ -97,7 +123,7 @@ class Diag:
 
 
 # ---------------------------------------------------------------------------
-# 2. Icon registry (curated, validated)
+# Icon registry
 # ---------------------------------------------------------------------------
 
 ICONS: Dict[str, str] = {n: c for c, names in {
@@ -123,7 +149,7 @@ def valid_icon(name: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# 3. Core component slot contracts (pack bootstrap)
+# Core component slot contracts
 # ---------------------------------------------------------------------------
 
 def _slot(dir_, type_, default=False, required=False):
@@ -221,7 +247,6 @@ ARTIFACT_KINDS = {"application_image", "cppux_backend", "cppux_plugin", "glob_co
                   "binary_stream", "web_component"}
 TARGETS = {"linux", "windows", "macos"}
 COMPILERS = {"gcc", "clang", "msvc"}
-SLOTS_ENUM = {"main", "panel", "sidebar", "dialog", "embedded", "toolbar", "statusbar"}
 PS_MODES = {"aot", "vm", "hybrid"}
 
 PALETTES = {
@@ -236,11 +261,6 @@ PALETTES = {
     "paper_receipt":  {"bg": "#F4F1EA", "ink": "#1C1A16", "accent": "#1C1A16",
                        "muted": "#8A847A", "line": "#D8D2C4"},
 }
-
-SYSTEM_MODULES = {"gen-container", "gen-session", "gen-sheet", "gen-sec", "gen-ai", "gen-sync",
-                  "cppux-uxdom", "cppux-display", "cppux-audio", "cppux-haptic", "cppux-fs",
-                  "cppux-pkg", "cppux-sysinfo", "cppux-http", "cppux-media", "cppux-mail",
-                  "cppux-midi", "cppux-render", "cppux-dict", "cppux-corpus", "cppux-netinfo"}
 
 URI_SCHEMES = ("container", "sheet", "form", "component", "device", "ai", "flow", "session", "spec")
 
@@ -262,7 +282,7 @@ def type_compatible(col_type: str, slot_type: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# 4. Pack discovery (genpack/v1)
+# Pack discovery
 # ---------------------------------------------------------------------------
 
 class Pack:
@@ -273,8 +293,6 @@ class Pack:
         self.manifest = manifest
         self.embedded = embedded
         self.components: Dict[str, dict] = {}
-        self.features: Dict[str, dict] = {}
-        self.apps: Dict[str, dict] = {}
 
     @property
     def provides(self):
@@ -339,7 +357,7 @@ def merged_components(packs):
 
 
 # ---------------------------------------------------------------------------
-# 5. Spec loading + v2→v3 migration
+# Spec loading + migration
 # ---------------------------------------------------------------------------
 
 def load_spec(path: Path, diag: Diag) -> dict:
@@ -360,7 +378,6 @@ def load_spec(path: Path, diag: Diag) -> dict:
 
 
 def migrate_v2(spec: dict, diag: Diag) -> dict:
-    """Synthesize a v3 envelope + .ps from a v2 definition (best-effort)."""
     diag.warn("A010", "genapp/v2 migrated to genapp/v3")
     v3 = {"apiVersion": SCHEMA, "kind": "application",
           "metadata": spec.get("metadata", {})}
@@ -380,7 +397,6 @@ def migrate_v2(spec: dict, diag: Diag) -> dict:
     v3["publish"] = spec.get("publish", {})
     v3["sync"] = spec.get("sync", {})
     v3["build"] = spec.get("build", {"artifacts": [{"kind": "application_image"}]})
-    # synthesize a minimal .ps from v2 layout/components/forms
     lines = ["app:", "    window: %s" % json.dumps(spec.get("window", {}))]
     if spec.get("components"):
         lines.append("    view:")
@@ -399,13 +415,12 @@ def migrate_v2(spec: dict, diag: Diag) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 6. Envelope grants (normalization + validation)
+# Envelope normalization + validation
 # ---------------------------------------------------------------------------
 
 def normalize_envelope(spec: dict, diag: Diag) -> dict:
     g: Dict[str, Any] = {}
 
-    # data: list OR {sources:[...]}
     data = spec.get("data", [])
     if isinstance(data, dict):
         sources = data.get("sources", [])
@@ -430,7 +445,6 @@ def normalize_envelope(spec: dict, diag: Diag) -> dict:
             cols[c["name"]] = c
         g["sources"][name] = {"spec": s, "access": s.get("access", "readwrite"), "columns": cols}
 
-    # components: list OR {allow,deny}
     comps = spec.get("components", [])
     allow, deny = [], []
     if isinstance(comps, list):
@@ -442,10 +456,6 @@ def normalize_envelope(spec: dict, diag: Diag) -> dict:
 
     g["devices"] = {d.get("class"): d for d in spec.get("devices", []) or []}
     g["render"] = spec.get("render", {})
-    if g["render"].get("backends"):
-        for b in g["render"]["backends"]:
-            if b not in RENDER_BACKENDS:
-                diag.warn("A708", f"render backend '{b}' not recognized", "render")
     g["io"] = spec.get("io", {})
     g["sandbox"] = spec.get("sandbox", {})
     g["security"] = spec.get("security", {})
@@ -470,12 +480,11 @@ def validate_envelope(spec: dict, grants: dict, diag: Diag):
     sb = grants["sandbox"]
     if sb.get("profile") == "permissive":
         diag.warn("A710", "sandbox.profile 'permissive' weakens the envelope", "sandbox")
-    api = (sb.get("api") or {}).get("allow", [])
-    for m in api:
-        if m.startswith("lib:"):
-            m = m[4:]
-        if m not in SYSTEM_MODULES:
-            diag.warn("A701", f"sandbox.api.allow lists unknown module '{m}'", "sandbox.api")
+    api_allow = (sb.get("api") or {}).get("allow", [])
+    for m in api_allow:
+        mod = m[4:] if m.startswith("lib:") else m
+        if mod not in SYSTEM_MODULES:
+            diag.warn("A701", f"sandbox.api.allow lists unknown module '{mod}'", "sandbox.api")
     io = grants["io"]
     hb = (io.get("output") or {}).get("haptics", {})
     if hb and hb.get("max_intensity", 1.0) > 1.0:
@@ -490,7 +499,7 @@ def validate_envelope(spec: dict, grants: dict, diag: Diag):
 
 
 # ---------------------------------------------------------------------------
-# 7. .ps parser
+# .ps parser
 # ---------------------------------------------------------------------------
 
 def _depth_delta(s: str) -> Tuple[int, Optional[str]]:
@@ -639,7 +648,6 @@ class PSParser:
         self._parse()
 
     def _parse(self):
-        # pull imports
         body = []
         for ind, text in self.lines:
             if ind == 0 and text.startswith("from "):
@@ -663,7 +671,7 @@ class PSParser:
         chunk = []
         while idx < len(self.lines) and self.lines[idx][0] > indent:
             ci, ct = self.lines[idx]
-            chunk.append(" " * (ci - indent - 4 if ci - indent > 4 else 0) + ct)
+            chunk.append(" " * max(0, ci - indent - 4) + ct)
             idx += 1
         return "\n".join(chunk), idx
 
@@ -676,12 +684,10 @@ class PSParser:
             if ci > indent:
                 idx += 1
                 continue
-            # list at this level
             if text.startswith("- "):
                 lst, idx = self._parse_list(idx, indent)
                 return lst, idx
             idx += 1
-            # code blocks
             if text.startswith("def ") or text.startswith("on ") or text.rstrip(":") == "main":
                 code, idx = self._collect_code(idx, indent)
                 key = text.rstrip(":").strip()
@@ -691,7 +697,6 @@ class PSParser:
                 head, _, rest = text.partition(":")
                 head = head.strip()
                 rest = rest.strip()
-                # style captured raw (CSS-like)
                 if head == "style":
                     ci2 = self._children_indent(idx, indent)
                     raw = []
@@ -724,7 +729,6 @@ class PSParser:
             idx += 1
         return out, idx
 
-    # ---- structured extraction --------------------------------------------
     def app(self) -> dict:
         return self.tree.get("app", {}) or {}
 
@@ -759,7 +763,6 @@ class PSParser:
             if isinstance(spec, dict) and spec.get("__instance__"):
                 out.append({"slot": slot, "ref": spec["ref"], "id": spec["id"], "props": spec["props"]})
             elif isinstance(spec, dict):
-                # e.g. statusbar: label { text: ... } or multiple
                 for ref, body in spec.items():
                     props = body.get("props", {}) if isinstance(body, dict) and "__instance__" in body else (body or {})
                     out.append({"slot": slot, "ref": ref, "id": ref, "props": props or {}})
@@ -824,11 +827,23 @@ class PSParser:
 
 
 # ---------------------------------------------------------------------------
-# 8. Capability extraction + containment check (A7xx)
+# Capability extraction + containment (A7xx)
+# v3.1: auto-imports from sandbox.api.allow
 # ---------------------------------------------------------------------------
 
 def extract_uris(text: str) -> List[str]:
     return re.findall(r"(?:container|sheet|form|component|device|ai|flow|session|spec)://[^\s\"',)\]}]+", text)
+
+
+def resolve_auto_imports(grants: dict) -> Dict[str, str]:
+    """Build effective alias→module map: explicit imports + auto-imports from grants."""
+    effective: Dict[str, str] = {}
+    for m in (grants["sandbox"].get("api") or {}).get("allow", []):
+        mod = m[4:] if m.startswith("lib:") else m
+        alias = AUTO_IMPORT_ALIASES.get(mod)
+        if alias:
+            effective[alias] = mod
+    return effective
 
 
 class CapabilityCheck:
@@ -841,6 +856,9 @@ class CapabilityCheck:
         self.instances = ps.view()
         self.used_tables: Dict[str, set] = {}
         self.written_tables: set = set()
+        # v3.1: merge explicit imports with auto-imports
+        self.effective_imports: Dict[str, str] = resolve_auto_imports(grants)
+        self.effective_imports.update(ps.imports)
 
     def run(self):
         self._imports()
@@ -857,10 +875,12 @@ class CapabilityCheck:
     def _imports(self):
         allow = {(m[4:] if m.startswith("lib:") else m) for m in (self.g["sandbox"].get("api") or {}).get("allow", [])}
         funcs = (self.g["sandbox"].get("api") or {}).get("functions", {})
+        # Check explicit imports
         for alias, mod in self.ps.imports.items():
             if mod not in allow:
                 self.diag.error("A701", f"import 'lib:{mod}' not in sandbox.api.allow", "source.import")
-                continue
+        # Check function calls against all effective imports (explicit + auto)
+        for alias, mod in self.effective_imports.items():
             if alias in funcs:
                 granted = set(funcs[alias])
                 for m in re.finditer(rf"\b{re.escape(alias)}\.(\w+)\(", self.text):
@@ -880,14 +900,10 @@ class CapabilityCheck:
                 self.diag.error("A703", f"component '{ref}' not in allowlist", f"view.{inst['id']}")
                 continue
             granted_slots = allow[ref].get("slots")
-            contract = self.registry.get(ref, {}).get("slots", {})
             if granted_slots is not None:
                 for prop in inst["props"]:
                     if prop not in granted_slots:
                         self.diag.error("A704", f"slot '{prop}' not granted for '{ref}'", f"view.{inst['id']}")
-            for prop in inst["props"]:
-                if prop in contract:
-                    pass  # type checks happen in binding resolution
 
     def _bindings(self):
         uris = extract_uris(self.text)
@@ -903,9 +919,6 @@ class CapabilityCheck:
     def _writes(self):
         for m in re.finditer(r"container\.write_(\w+)\(", self.text):
             self.written_tables.add(m.group(1))
-        if re.search(r"container\.execute\(\s*\"?\s*(DELETE|UPDATE|INSERT)", self.text, re.I):
-            # cannot know target table from execute; rely on used_tables
-            pass
 
     def _devices(self):
         for u in extract_uris(self.text):
@@ -925,7 +938,6 @@ class CapabilityCheck:
         if not rb:
             return
         grant_fns = set(self.g["render"].get("functions", []))
-        grant_backends = set(self.g["render"].get("backends", []))
         for k, v in rb.items():
             if k.startswith("surface"):
                 for fn, _ in (v or {}).items():
@@ -935,25 +947,22 @@ class CapabilityCheck:
     def _strategy(self):
         st = self.ps.strategy()
         sb = self.g["sandbox"]
-        # dirs
         gdirs = sb.get("dirs", {})
         sdirs = st.get("dirs", {})
         for kind in ("read", "write"):
             for d in sdirs.get(kind, []) or []:
                 if d not in (gdirs.get(kind, []) or []):
                     self.diag.error("A711", f"strategy dir '{d}' outside granted {kind} roots", "strategy.dirs")
-        # memory
         gmem = sb.get("memory", {})
         smem = st.get("memory", {})
         if smem.get("cache_rows") and gmem.get("cache_rows") and smem["cache_rows"] > gmem["cache_rows"]:
             self.diag.error("A713", "strategy memory.cache_rows exceeds sandbox budget", "strategy.memory")
-        # api
         gapi = {(m[4:] if m.startswith("lib:") else m) for m in (sb.get("api") or {}).get("allow", [])}
         for a in st.get("api", []) or []:
             mod = a.split(".")[0]
-            if mod not in self.ps.imports:
+            if mod not in self.effective_imports:
                 continue
-            realmod = self.ps.imports[mod]
+            realmod = self.effective_imports[mod]
             if realmod not in gapi:
                 self.diag.error("A710", f"strategy api '{a}' widens grants", "strategy.api")
 
@@ -978,11 +987,11 @@ class CapabilityCheck:
 
 
 # ---------------------------------------------------------------------------
-# 9. Binding resolution (A3xx)
+# Binding resolution (A3xx)
 # ---------------------------------------------------------------------------
 
 class BindingResolver:
-    def __init__(self, grants: dict, ps: PSParser, registry: Dict[str, dict], diag: Diag, check: CapabilityCheck):
+    def __init__(self, grants, ps, registry, diag, check):
         self.g = grants
         self.ps = ps
         self.registry = registry
@@ -1011,7 +1020,6 @@ class BindingResolver:
                     self.diag.error("A312", f"binding targets unknown column '{tname}/{col}'", "bindings")
                 entry["columns"][col] = src["columns"].get(col, {})
             self.wiring["tables"][tname] = entry
-        # write-only tables not read by bindings still get access checked
         for tname in self.check.written_tables:
             src = self.g["sources"].get(tname)
             if src and src["access"] != "readwrite":
@@ -1022,13 +1030,14 @@ class BindingResolver:
         if not sh:
             return
         model = sh.get("name", "Model")
+        # v3.1: normalize ranges (accept bare string or object)
         for rname, r in (sh.get("ranges", {}) or {}).items():
             q = r if isinstance(r, str) else r.get("query", "")
             for m in re.finditer(r"container\.table\(\s*\"?(\w+)\"?\s*\)", q):
                 t = m.group(1)
                 if t not in self.g["sources"]:
                     self.diag.error("A312", f"sheet range '{rname}' references unknown table '{t}'", "sheet")
-        self.wiring["sheet"] = {"model": model}
+        self.wiring["sheet"] = {"model": model, "oo_model": sh.get("model"), "source": sh.get("source"), "stream": sh.get("stream", False)}
 
     def _displays(self):
         for disp, spec in self.ps.projects().items():
@@ -1042,7 +1051,7 @@ class BindingResolver:
 
 
 # ---------------------------------------------------------------------------
-# 10. Sheet lineage + advisor
+# Sheet lineage + advisor (v3.1: OO sheet support)
 # ---------------------------------------------------------------------------
 
 RANGE_REF = re.compile(r"([A-Za-z_]\w*)\[([A-Za-z_]\w*)\]")
@@ -1050,30 +1059,49 @@ FILTER_COL = re.compile(r"([A-Za-z_]\w*)\s*(?:=|<=|>=|<>|<|>|LIKE)", re.I)
 AGG_FN = re.compile(r"\b(SUM|AVG|COUNT|COUNTIF|SUMIF|MIN|MAX)\s*\(", re.I)
 
 
+def normalize_range(r) -> dict:
+    """v3.1: accept bare string or object form for ranges."""
+    if isinstance(r, str):
+        return {"query": r}
+    return r or {}
+
+
 def analyze_sheet(grants: dict, diag: Diag) -> Tuple[dict, dict]:
     sh = grants.get("sheet") or {}
     name = sh.get("name", "Model")
+    oo_model = sh.get("model")
+    source_table = sh.get("source")
+    stream = sh.get("stream", False)
     ranges = sh.get("ranges", {}) or {}
     cells = sh.get("cells", {}) or {}
     inputs = sh.get("inputs", {}) or {}
     sources = grants.get("sources", {})
 
     range_table, range_filter = {}, {}
-    for rname, r in ranges.items():
-        q = r if isinstance(r, str) else r.get("query", "")
+    for rname, r_raw in ranges.items():
+        r = normalize_range(r_raw)
+        q = r.get("query", "")
+        # If no explicit query and source table exists, derive from source
+        if not q and source_table and source_table in sources:
+            filt = r.get("filter", "")
+            if filt:
+                q = f"SELECT * FROM {source_table} WHERE {filt}"
+            else:
+                q = f"SELECT * FROM {source_table}"
         m = re.search(r'container\.table\(\s*["\']?(\w+)["\']?\s*\)', q)
         if m:
             range_table[rname] = m.group(1)
         else:
             m = re.search(r"FROM\s+(\w+)", q, re.I)
-            range_table[rname] = m.group(1) if m else None
+            range_table[rname] = m.group(1) if m else source_table
         wm = re.search(r'\.where\(\s*["\'](.+?)["\']\s*\)', q)
         if wm:
             range_filter[rname] = wm.group(1)
-        elif isinstance(r, dict) and r.get("filter"):
+        elif r.get("filter"):
             range_filter[rname] = r["filter"]
 
-    lineage = {"model": name, "inputs": inputs, "ranges": {}, "cells": {}, "aggregates": []}
+    lineage = {"model": name, "oo_model": oo_model, "source": source_table, "stream": stream,
+               "inputs": inputs, "ranges": {}, "cells": {}, "aggregates": []}
     index_hints: Dict[str, set] = {}
     aggregates = []
     for rname, t in range_table.items():
@@ -1096,11 +1124,20 @@ def analyze_sheet(grants: dict, diag: Diag) -> Tuple[dict, dict]:
             aggregates.append({"cell": cell, "fn": a, "refs": refs})
     lineage["aggregates"] = aggregates
 
+    # Computed columns that bind back to container
+    computed = sh.get("computed_columns", {}) or {}
+    lineage["computed_columns"] = computed
+    for tbl_col in computed:
+        tname = tbl_col.split(".")[0] if "." in tbl_col else None
+        if tname:
+            index_hints.setdefault(tname, set())
+
     backend = "sqlite"
     for s in sources.values():
         backend = s["spec"].get("backend", backend)
         break
-    advisor = {"backend": backend, "indexes": [], "maintenance": [], "mode": grants.get("advisor", {}).get("mode", "auto")}
+    advisor = {"backend": backend, "indexes": [], "maintenance": [], "mode": grants.get("advisor", {}).get("mode", "auto"),
+               "stream": stream, "oo_model": oo_model}
     for t, cols in sorted(index_hints.items()):
         cols = sorted(cols)
         if not cols:
@@ -1112,13 +1149,15 @@ def analyze_sheet(grants: dict, diag: Diag) -> Tuple[dict, dict]:
                                        "name": f"ix_{t}_{'_'.join(cols)}"})
     for agg in aggregates:
         if agg["fn"] in ("SUM", "AVG", "COUNT", "SUMIF", "COUNTIF"):
-            advisor["maintenance"].append({"cell": agg["cell"], "fn": agg["fn"],
-                                           "strategy": "incremental_delta_on_write"})
+            maint = {"cell": agg["cell"], "fn": agg["fn"], "strategy": "incremental_delta_on_write"}
+            if stream:
+                maint["stream"] = True
+            advisor["maintenance"].append(maint)
     return lineage, advisor
 
 
 # ---------------------------------------------------------------------------
-# 11. Emission context + emitters
+# Emission context + emitters
 # ---------------------------------------------------------------------------
 
 class Ctx:
@@ -1240,7 +1279,6 @@ def emit_uxdom(ctx):
         if cfg:
             attrs += f' config="{json.dumps(cfg, separators=(",", ":"))}"'
         L.append(f"  <{inst['ref']} {attrs}/>")
-    # statusbar
     sb = [i for i in ctx.ps.view() if i["slot"] == "statusbar"]
     if sb:
         L.append("  <statusbar>")
@@ -1259,11 +1297,9 @@ def emit_styles(ctx):
     accent = win.get("accent_color", "#FF6B1A")
     css.append(f":root {{ --accent: {accent}; }}")
     css += ctx.ps.style()
-    # display palettes + transform vars
     for disp, w in ctx.wiring["displays"].items():
         t = w.get("transform", {}) or {}
         pal = PALETTES.get(t.get("palette"), PALETTES["cream_ticket"])
-        css.append(f"/* projection {disp}: palette={t.get('palette','cream_ticket')} */")
         css.append(f"@display({disp}) {{")
         css.append(f"  --bg: {pal['bg']}; --ink: {pal['ink']}; --accent: {t.get('accent', pal['accent'])};")
         css.append(f"  --muted: {pal['muted']}; --rule: {pal['line']};")
@@ -1361,9 +1397,20 @@ def emit_displays(ctx):
 def emit_scripts(ctx):
     src = ctx.spec.get("source", {})
     ps_text = src.get("inline", "") if isinstance(src, dict) else str(src)
+    # v3.1: inject auto-imports for granted modules not explicitly imported
+    auto_lines = []
+    explicit_mods = set(ctx.ps.raw_imports)
+    for m in (ctx.g["sandbox"].get("api") or {}).get("allow", []):
+        mod = m[4:] if m.startswith("lib:") else m
+        if mod not in explicit_mods and mod in AUTO_IMPORT_ALIASES:
+            alias = AUTO_IMPORT_ALIASES[mod]
+            auto_lines.append(f'from "lib:{mod}" import {alias}')
+    if auto_lines:
+        ps_text = "\n".join(auto_lines) + "\n" + ps_text
     ctx.write("app.ps", ps_text)
     mode = src.get("mode", "aot") if isinstance(src, dict) else "aot"
-    rec = {"language": "ps", "mode": mode, "source": "app.ps", "entry": ctx.ps.entry()}
+    rec = {"language": "ps", "mode": mode, "source": "app.ps", "entry": ctx.ps.entry(),
+           "auto_imports": auto_lines}
     gd = ctx.tools.get("gen_desktop")
     if gd and mode in ("vm", "hybrid"):
         rc = run_tool(ctx, [gd, "ps", "compile", str(ctx.out / "app.ps"), "--mode", "vm",
@@ -1390,6 +1437,9 @@ def emit_grants(ctx):
         "net": ctx.g["sandbox"].get("net", {}),
         "dirs": ctx.g["sandbox"].get("dirs", {}),
         "memory": ctx.g["sandbox"].get("memory", {}),
+        "auto_imports": {alias: mod for mod, alias in AUTO_IMPORT_ALIASES.items()
+                         if mod in {(m[4:] if m.startswith("lib:") else m)
+                                    for m in (ctx.g["sandbox"].get("api") or {}).get("allow", [])}},
     }
     grants["hash"] = sha256_text(json.dumps(grants, sort_keys=True))
     ctx.write_json("grants.json", grants)
@@ -1417,18 +1467,21 @@ def emit_sandbox(ctx):
                 "functions": sb.get("api", {}).get("functions", {})},
         "devices": list(ctx.g["devices"]),
         "displays": (ctx.g["io"].get("output") or {}).get("displays", []),
-        "note": "generated from YAML grants + .ps strategy; enforced by OS profile (aot) or restricted VM registry (vm)",
     }
     ctx.write_json("sandbox/profile.json", profile)
     if sb.get("profile") == "strict":
         ctx.write("sandbox/policy.bpf",
-                  "// eBPF lowering of the grant set for the gen_kernel System JIT layer\n"
-                  "// generated by gen_application %s\n" % VERSION)
+                  f"// eBPF lowering of the grant set for gen_kernel System JIT\n// gen_application {VERSION}\n")
     ctx.manifest["features"].append("sandbox")
 
 
 def emit_sheet(ctx):
-    ctx.write_yaml(f"sheet/{ctx.name}_sheet.yaml", ctx.g.get("sheet", {}))
+    # v3.1: include OO sheet metadata
+    sh = dict(ctx.g.get("sheet", {}))
+    # Normalize ranges for output
+    for rname, r in (sh.get("ranges", {}) or {}).items():
+        sh.setdefault("ranges", {})[rname] = normalize_range(r)
+    ctx.write_yaml(f"sheet/{ctx.name}_sheet.yaml", sh)
     ctx.write_json("sheet/lineage.json", ctx.lineage)
     ctx.write_json("sheet/advisor.json", ctx.advisor)
     ctx.write_json("sheet/wiring.json", ctx.wiring)
@@ -1524,9 +1577,17 @@ def emit_all(ctx):
                emit_build_files):
         fn(ctx)
     ctx.manifest["capabilities"] = {
-        "imports": ctx.ps.imports, "components": [i["ref"] for i in ctx.ps.view()],
-        "devices": list(ctx.g["devices"]), "displays": list(ctx.ps.projects()),
-        "entry": ctx.ps.entry(), "mode": (ctx.spec.get("source", {}) or {}).get("mode", "aot"),
+        "imports": ctx.ps.imports,
+        "auto_imports": {alias: mod for mod, alias in AUTO_IMPORT_ALIASES.items()
+                         if mod in {(m[4:] if m.startswith("lib:") else m)
+                                    for m in (ctx.g["sandbox"].get("api") or {}).get("allow", [])}},
+        "components": [i["ref"] for i in ctx.ps.view()],
+        "devices": list(ctx.g["devices"]),
+        "displays": list(ctx.ps.projects()),
+        "entry": ctx.ps.entry(),
+        "mode": (ctx.spec.get("source", {}) or {}).get("mode", "aot"),
+        "sheet_oo": {"model": ctx.lineage.get("oo_model"), "source": ctx.lineage.get("source"),
+                     "stream": ctx.lineage.get("stream")},
     }
     ctx.manifest["artifacts"] = ctx.g["build"].get("artifacts", [])
     ctx.write_json("app_manifest.json", ctx.manifest)
@@ -1534,7 +1595,7 @@ def emit_all(ctx):
 
 
 # ---------------------------------------------------------------------------
-# 12. Templates (embedded; packs override)
+# Templates
 # ---------------------------------------------------------------------------
 
 TEMPLATES: Dict[str, Dict[str, str]] = {}
@@ -1544,10 +1605,10 @@ def _tmpl(kind, summary, body):
     TEMPLATES[kind] = {"summary": summary, "yaml": body}
 
 
-_tmpl("notes", "Minimal notes (v3: YAML grants + .ps app)", '''
+_tmpl("notes", "Minimal notes (v3.1: auto-imports, OO sheet ready)", '''
 apiVersion: genapp/v3
 kind: application
-metadata: { name: @NAME@, version: 1.0.0, category: office }
+metadata: { name: "@NAME@", version: 1.0.0, category: office }
 
 data:
   - name: documents
@@ -1562,31 +1623,18 @@ data:
 
 components: [text_editor, list_view, search_panel]
 
-render:
-  backends: [vector, glyph, blit]
-  functions: [path, fill, text_run, clip]
-  gpu: false
-  fonts: embedded
-
-io:
-  input: [keyboard, pointer]
-  output:
-    displays: [hdmi-0]
-    audio: { channels: 2, sample_rate: 48000 }
+render: { backends: [vector, glyph, blit], functions: [path, fill, text_run, clip], gpu: false, fonts: embedded }
+io: { input: [keyboard, pointer], output: { displays: [hdmi-0], audio: { channels: 2, sample_rate: 48000 } } }
 
 sandbox:
   profile: strict
-  dirs:
-    read:  ["$STATE/@NAME@"]
-    write: ["$STATE/@NAME@"]
-    deny:  ["$HOME/.ssh"]
+  dirs: { read: ["$STATE/@NAME@"], write: ["$STATE/@NAME@"], deny: ["$HOME/.ssh"] }
   memory: { budget_bytes: 96MiB, stack: 8MiB, gc: bounded }
   cpu: { quota_ms_per_frame: 8 }
   net: { egress: [], ingress: [] }
   api:
     allow: ["lib:gen-container", "lib:gen-session", "lib:cppux-uxdom"]
-    functions:
-      container: [query, uuid, read_documents, write_documents]
+    functions: { container: [query, uuid, read_documents, write_documents] }
 
 vault:
   enabled: true
@@ -1608,9 +1656,7 @@ source:
   mode: aot
   entry: main
   inline: |
-    from "lib:gen-container" import container
-    from "lib:gen-session" import session
-    from "lib:cppux-uxdom" import ux
+    # No explicit imports needed — auto-imported from sandbox.api.allow
 
     strategy:
         memory: { cache_rows: 12000, eviction: lru }
@@ -1627,14 +1673,8 @@ source:
                 item save { icon: save, action: do_save, enabled_when: "editor.dirty" }
                 item find { icon: search, action: finder.open }
         view:
-            sidebar: list_view#docs {
-                items: "container://documents",
-                label: "container://documents/title"
-            }
-            main: text_editor#editor {
-                title: "container://documents/title",
-                content: "container://documents/content"
-            }
+            sidebar: list_view#docs { items: "container://documents", label: "container://documents/title" }
+            main: text_editor#editor { title: "container://documents/title", content: "container://documents/content" }
             dialog: search_panel#finder { results: "container://documents" }
             statusbar: label { text: "component://editor/word_count" }
         style:
@@ -1670,643 +1710,221 @@ build:
 ''')
 
 
-_tmpl("tip_calc", "Sheet-only calculator (v3)", '''
+_tmpl("expense_tracker", "Medium: forms, dynamic combo, OO sheet, projection (v3.1)", '''
 apiVersion: genapp/v3
 kind: application
-metadata: { name: @NAME@, version: 1.0.0, category: utility }
+metadata: { name: "@NAME@", version: 1.0.0, category: finance }
 
 data:
-  - name: scratch
-    backend: memory
-    access: readwrite
-    columns:
-      - { name: bill, type: money }
-      - { name: pct, type: int }
-      - { name: people, type: int }
-
-components: [form_view, list_view]
-
-render: { backends: [glyph], functions: [text_run], gpu: false, fonts: embedded }
-io: { input: [keyboard, touch], output: { displays: [hdmi-0] } }
-sandbox:
-  profile: strict
-  memory: { budget_bytes: 32MiB, stack: 4MiB }
-  net: { egress: [], ingress: [] }
-  api: { allow: ["lib:gen-sheet", "lib:gen-session", "lib:cppux-uxdom", "lib:gen-container"],
-         functions: { sheet: [eval, recalc], container: [write_tape, uuid] } }
-
-sheet:
-  name: Tip
-  inputs: { bill: "form://tip/bill", pct: "form://tip/pct", people: "form://tip/people" }
-  cells:
-    B1: "=bill * (1 + pct/100)"
-    B2: "=B1 / people"
-  functions: [SUM, AVG]
-  recalc: auto
-
-source:
-  language: ps
-  mode: aot
-  entry: main
-  inline: |
-    from "lib:gen-sheet" import sheet
-    from "lib:gen-container" import container
-    from "lib:gen-session" import session
-    from "lib:cppux-uxdom" import ux
-
-    app:
-        window: { title: "Tip", width: 420, height: 620, resizable: false, theme: dark }
-        view:
-            main: form_view#pad { form: tip }
-            sidebar: list_view#tape { items: "container://tape", label: "container://tape/line" }
-
-    form tip:
-        table: scratch
-        mode: insert
-        fields:
-            bill: { type: money, required: true, default: 0 }
-            pct: { type: slider, min: 0, max: 30, step: 1, default: 18 }
-            people: { type: int, min: 1, default: 1 }
-            each: { type: computed, expr: "sheet://Tip!B2" }
-
-    def commit_tape():
-        container.write_tape(container.uuid(),
-            { line: session.get("calc/expr") + " = " + str(sheet.cell("Tip", "B2")) })
-
-    def main():
-        ux.run()
-
-build:
-  artifacts:
-    - { kind: application_image, target: linux, compiler: gcc, package: appliance }
-''')
-
-
-_tmpl("file_explorer", "Filesystem browser over lib:cppux-fs (v3)", '''
-apiVersion: genapp/v3
-kind: application
-metadata: { name: @NAME@, version: 1.0.0, category: utility }
-
-data:
-  - name: dirs
-    component: "lib:cppux-fs"
-    kind: directory_tree
-    params: { roots: [home, mounts], depth: 6 }
-    access: read
-    columns:
-      - { name: id, type: text, primary_key: true }
-      - { name: path, type: text }
-      - { name: name, type: text }
-  - name: files
-    component: "lib:cppux-fs"
-    kind: directory_listing
-    params: { path: "session://current/dir" }
-    access: read
-    columns:
-      - { name: id, type: text, primary_key: true }
-      - { name: name, type: text }
-      - { name: kind, type: enum, values: [dir, text, image, audio, video, archive, other] }
-      - { name: size, type: bigint }
-      - { name: modified, type: datetime }
-      - { name: content, type: blob }
-  - name: clipboard
+  - name: expenses
     backend: sqlite
     path: "$STATE/@NAME@/"
     access: readwrite
     columns:
       - { name: id, type: uuid, primary_key: true }
-      - { name: path, type: text }
-      - { name: op, type: enum, values: [copy, cut] }
-
-components: [tree_view, grid_view, text_editor, search_panel]
-
-render: { backends: [vector, glyph, blit], functions: [image_blit, text_run, clip], gpu: false, fonts: embedded }
-io: { input: [keyboard, pointer], output: { displays: [hdmi-0], haptics: { devices: [], max_intensity: 0.0 } } }
-devices: []
-
-sandbox:
-  profile: strict
-  dirs:
-    read: ["$HOME"]
-    write: ["$HOME/Documents"]
-    deny: ["$HOME/.ssh", "$HOME/.gnupg"]
-  memory: { budget_bytes: 96MiB, stack: 8MiB }
-  cpu: { quota_ms_per_frame: 8 }
-  net: { egress: [], ingress: [] }
-  api:
-    allow: ["lib:cppux-fs", "lib:gen-container", "lib:gen-session", "lib:cppux-uxdom"]
-    functions:
-      fs: [list, mkdir, rename, copy, move, trash, home, parent, pick_file]
-      container: [query, uuid, write_clipboard, execute, refresh]
-
-security:
-  document: { copy: allow, cut: allow, paste: allow }
-  audit: { enabled: true, append_only: true, sink: audit_log }
-
-source:
-  language: ps
-  mode: aot
-  entry: main
-  inline: |
-    from "lib:cppux-fs" import fs
-    from "lib:gen-container" import container
-    from "lib:gen-session" import session
-    from "lib:cppux-uxdom" import ux
-
-    strategy:
-        memory: { cache_rows: 30000, eviction: lru }
-        dirs: { write: ["$HOME/Documents"] }
-        api: [fs.list, fs.mkdir, fs.rename, fs.copy, fs.move, fs.trash, fs.home, fs.parent,
-              container.query, container.uuid, container.write_clipboard, container.execute,
-              container.refresh, session.get, session.set]
-
-    app:
-        window: { title: "Files", theme: modern, width: 1280, height: 800 }
-        toolbar:
-            style: classic
-            group navigate:
-                item back { icon: arrow_back, action: nav_back }
-                item up   { icon: expand_less, action: nav_up }
-                item home { icon: home, action: nav_home }
-                item refresh { icon: refresh, action: refresh_dir }
-            group edit:
-                item new_folder { icon: note_add, action: make_folder }
-                item rename     { icon: edit, action: rename_entry }
-                item copy       { icon: content_copy, action: copy_selection }
-                item paste      { icon: content_paste, action: paste_clipboard }
-                item trash      { icon: delete, action: trash_selection }
-            group view:
-                item find { icon: search, action: finder.open }
-        view:
-            sidebar: tree_view#tree { items: "container://dirs", label: "container://dirs/path" }
-            main: grid_view#files {
-                items: "container://files",
-                label: "container://files/name",
-                image: "container://files/content",
-                columns: 5
-            }
-            panel: text_editor#preview { content: "container://files/content" }
-            dialog: search_panel#finder { results: "container://files" }
-
-    on tree.select(row):
-        session.set("current/dir", row.path)
-        container.refresh("files")
-
-    on files.activate(row):
-        if row.kind == "dir":
-            session.set("current/dir", row.path)
-            container.refresh("files")
-        else:
-            session.set("current/file_id", row.id)
-            ux.show("preview")
-
-    def nav_home():
-        session.set("current/dir", fs.home())
-        container.refresh("files")
-
-    def nav_up():
-        p = fs.parent(session.get("current/dir"))
-        if p:
-            session.set("current/dir", p)
-            container.refresh("files")
-
-    def nav_back():
-        p = session.pop("nav/history")
-        if p:
-            session.set("current/dir", p)
-            container.refresh("files")
-
-    def refresh_dir():
-        container.refresh("files")
-        container.refresh("dirs")
-
-    def make_folder():
-        name = ux.prompt("New folder name")
-        if name:
-            fs.mkdir(session.get("current/dir"), name)
-            container.refresh("files")
-
-    def rename_entry(row):
-        new = ux.prompt("Rename", default=row.name)
-        if new and new != row.name:
-            fs.rename(row.path, new)
-            container.refresh("files")
-
-    def copy_selection():
-        container.execute("DELETE FROM clipboard")
-        for row in ux.selection("files"):
-            container.write_clipboard(container.uuid(), { path: row.path, op: "copy" })
-
-    def paste_clipboard():
-        dest = session.get("current/dir")
-        for item in container.query("SELECT * FROM clipboard"):
-            if item.op == "copy":
-                fs.copy(item.path, dest)
-            else:
-                fs.move(item.path, dest)
-        container.execute("DELETE FROM clipboard WHERE op='cut'")
-        container.refresh("files")
-
-    def trash_selection():
-        rows = ux.selection("files")
-        if ux.confirm("Move " + str(len(rows)) + " item(s) to trash?"):
-            for row in rows:
-                fs.trash(row.path)
-            container.refresh("files")
-
-    def main():
-        session.set("current/dir", fs.home())
-        container.refresh("files")
-        ux.run()
-
-build:
-  artifacts:
-    - { kind: application_image, target: linux, compiler: gcc, package: portable }
-''')
-
-
-_tmpl("quickbite_pos", "Touch POS: image grid, condensed ticket, customer display (v3)", '''
-apiVersion: genapp/v3
-kind: application
-metadata: { name: @NAME@, version: 2.0.0, category: foodservice }
-
-data:
-  - name: menu_items
+      - { name: date, type: date, default: "today()" }
+      - { name: vendor, type: text, access: readwrite }
+      - { name: category_id, type: ref, references: categories.id }
+      - { name: amount, type: money, access: readwrite }
+      - { name: receipt, type: blob, sealed: true }
+      - { name: notes, type: memo }
+    indexes:
+      - { columns: [date] }
+      - { columns: [category_id] }
+  - name: categories
     backend: sqlite
     path: "$STATE/@NAME@/"
     access: read
     columns:
       - { name: id, type: uuid, primary_key: true }
-      - { name: name, type: text, access: read }
-      - { name: category, type: text, access: read }
-      - { name: price, type: money, access: read }
-      - { name: image, type: blob, access: read }
-      - { name: tax_class, type: enum, values: [food, beverage], default: food }
-      - { name: available, type: bool, default: true }
-      - { name: sort, type: int }
+      - { name: name, type: text }
+      - { name: budget, type: money }
     seed:
-      - { id: m01, name: "Smash Burger",  category: mains,  price: 8.50, sort: 1, image: "asset://menu/burger.svg" }
-      - { id: m02, name: "Double Stack",  category: mains,  price: 11.00, sort: 2, image: "asset://menu/double.svg" }
-      - { id: m03, name: "Crispy Chicken", category: mains, price: 9.25, sort: 3, image: "asset://menu/chicken.svg" }
-      - { id: m04, name: "Street Taco",   category: mains,  price: 4.75, sort: 4, image: "asset://menu/taco.svg" }
-      - { id: m05, name: "Margherita Slice", category: mains, price: 5.50, sort: 5, image: "asset://menu/pizza.svg" }
-      - { id: m06, name: "Skin-On Fries", category: sides,  price: 3.40, sort: 6, image: "asset://menu/fries.svg" }
-      - { id: m07, name: "Onion Rings",   category: sides,  price: 4.10, sort: 7, image: "asset://menu/rings.svg" }
-      - { id: m08, name: "Fountain Soda", category: drinks, price: 2.60, tax_class: beverage, sort: 8, image: "asset://menu/soda.svg" }
-      - { id: m09, name: "Cold Brew",     category: drinks, price: 3.90, tax_class: beverage, sort: 9, image: "asset://menu/coffee.svg" }
-      - { id: m10, name: "Vanilla Shake", category: drinks, price: 5.20, tax_class: beverage, sort: 10, image: "asset://menu/shake.svg" }
-      - { id: m11, name: "Glazed Donut",  category: sweets, price: 2.40, sort: 11, image: "asset://menu/donut.svg" }
-      - { id: m12, name: "Soft Serve",    category: sweets, price: 3.10, sort: 12, image: "asset://menu/icecream.svg" }
-  - name: orders
-    backend: sqlite
-    path: "$STATE/@NAME@/"
-    access: readwrite
-    columns:
-      - { name: id, type: uuid, primary_key: true }
-      - { name: number, type: int }
-      - { name: mode, type: enum, values: [dine_in, take_out], default: take_out }
-      - { name: status, type: enum, values: [open, paid, fired, done], default: open }
-      - { name: created_at, type: datetime, default: "now()" }
-      - { name: subtotal, type: money }
-      - { name: tax, type: money }
-      - { name: discount, type: money }
-      - { name: total, type: money }
-  - name: order_lines
-    backend: sqlite
-    path: "$STATE/@NAME@/"
-    access: readwrite
-    columns:
-      - { name: id, type: uuid, primary_key: true }
-      - { name: order_id, type: ref, references: orders.id }
-      - { name: item_id, type: ref, references: menu_items.id }
-      - { name: name, type: text }
-      - { name: unit_price, type: money }
-      - { name: tax_class, type: enum, values: [food, beverage] }
-      - { name: qty, type: int, default: 1 }
-      - { name: sort, type: int }
-  - name: payments
-    backend: sqlite
-    path: "$STATE/@NAME@/"
-    access: readwrite
-    columns:
-      - { name: id, type: uuid, primary_key: true }
-      - { name: order_id, type: ref, references: orders.id }
-      - { name: kind, type: enum, values: [card, cash] }
-      - { name: amount, type: money }
-      - { name: change, type: money }
-      - { name: token, type: text, sealed: true }
-  - name: settings
-    backend: sqlite
-    path: "$STATE/@NAME@/"
-    access: read
-    columns:
-      - { name: key, type: text, primary_key: true }
-      - { name: value, type: text }
-    seed:
-      - { key: tax_rate, value: "0.07" }
-      - { key: next_number, value: "1042" }
+      - { id: c1, name: "Food", budget: 400 }
+      - { id: c2, name: "Travel", budget: 300 }
+      - { id: c3, name: "Software", budget: 150 }
+      - { id: c4, name: "Office", budget: 100 }
 
-components: [product_grid, cart_view, order_totals, payment_panel, receipt_view, list_view, form_view]
+components: [table_view, list_view, chart_view, form_view, search_panel]
 
 devices:
-  - { class: card_reader, id: terminal, transport: hid, access: read, purpose: payment }
-  - { class: printer, id: receipt, transport: usb, access: write, purpose: receipt }
+  - { class: camera, id: receipt_cam, transport: usb, access: read, purpose: documents }
 
-render: { backends: [vector, glyph, blit], functions: [image_blit, text_run, fill, clip], gpu: false, fonts: embedded, frame_budget_ms: 16 }
+render: { backends: [vector, glyph, blit], functions: [path, fill, text_run, clip], gpu: false, fonts: embedded }
 io:
-  input: [touch, pointer, keyboard]
+  input: [keyboard, pointer]
   output:
     displays: [hdmi-0, hdmi-1]
-    audio: { channels: 2, sample_rate: 48000, latency_ms: 12 }
-    haptics: { devices: [pad0], max_intensity: 0.8, max_duration_ms: 250 }
-    print: { device: receipt, width_mm: 80 }
+    audio: { channels: 2, sample_rate: 48000 }
 
 sandbox:
   profile: strict
-  dirs:
-    read:  ["$STATE/@NAME@", "/usr/share/lowl/@NAME@/assets"]
-    write: ["$STATE/@NAME@"]
-  memory: { budget_bytes: 128MiB, stack: 8MiB, gc: bounded }
+  dirs: { read: ["$STATE/@NAME@"], write: ["$STATE/@NAME@"], deny: ["$HOME/.ssh"] }
+  memory: { budget_bytes: 96MiB, stack: 8MiB, gc: bounded }
   cpu: { quota_ms_per_frame: 8 }
-  net: { egress: ["https://store.central/gen"], ingress: [] }
+  net: { egress: ["https://sync.example/gen"], ingress: [] }
   api:
     allow: ["lib:gen-container", "lib:gen-session", "lib:gen-sheet",
-            "lib:cppux-uxdom", "lib:cppux-display", "lib:cppux-audio", "lib:cppux-haptic"]
+            "lib:cppux-uxdom", "lib:cppux-display"]
     functions:
-      container: [query, uuid, read_menu_items, read_settings, read_orders, write_orders,
-                  write_order_lines, write_payments, execute, refresh]
+      container: [query, uuid, write_expenses, read_categories, execute, refresh]
       sheet: [cell, recalc]
-      display: [publish, set_transform]
+      display: [publish]
 
 vault:
   enabled: true
   cipher_component: genetic_cipher
   algorithm: AES-256-GCM
-  key: { provider: gcgen, seal: "$STATE/@NAME@/vault.key", unlock: keyfile }
-  scope: { tables: [payments], columns: [token] }
-  zeroize_on_lock: true
+  key: { provider: gcgen, seal: "$STATE/@NAME@/vault.key", unlock: passphrase }
+  scope: { tables: [expenses], columns: [receipt] }
 
 security:
   require_auth: true
-  auth: { provider: local, roles: [cashier, manager] }
-  document: { copy: deny, cut: deny, paste: deny, print: allow }
   audit: { enabled: true, append_only: true, sink: audit_log }
-  privacy: { redact_on_projection: true }
+  document: { copy: allow, paste: allow, print: allow }
 
 sheet:
-  name: Order
-  inputs:
-    tax_rate: "session://pos/tax_rate"
-    disc_pct: "session://order/discount_pct"
-    disc_flat: "session://order/discount_flat"
+  name: Spend
+  model: AggregateSheet
+  source: expenses
+  stream: true
   ranges:
-    Lines: container.query("SELECT * FROM order_lines WHERE order_id = ${session://current/order_id}")
+    ThisMonth: { filter: "date >= date('now','start of month')" }
+    ByCategory: { query: "SELECT category_id, SUM(amount) AS total FROM expenses GROUP BY category_id" }
   cells:
-    B2: "=SUM(Lines[unit_price] * Lines[qty])"
-    B3: "=SUMIF(Lines[tax_class],'food',Lines[unit_price] * Lines[qty]) * tax_rate"
-    B4: "=MIN(B2, B2 * disc_pct + disc_flat)"
-    B5: "=B2 - B4 + B3"
-  functions: [SUM, SUMIF, MIN]
-  recalc: auto
+    B2: "=SUM(ThisMonth[amount])"
+    B3: "=COUNT(ThisMonth[id])"
+    B4: "=AVG(ThisMonth[amount])"
+  computed_columns:
+    expenses.monthly_total: "=B2"
+  functions: [SUM, COUNT, AVG]
+  recalc: on_commit
 
 publish:
   views:
-    - { name: receipt, format: xhtml, kind: receipt, source: orders, trigger: on_commit }
-    - { name: kitchen_ticket, format: xhtml, kind: label, source: order_lines, trigger: on_commit }
+    - { name: monthly, format: xslt, source: ByCategory }
+    - { name: export, format: csv, source: expenses, kind: export }
 
 sync:
   enabled: true
-  provider: gen_sync
-  endpoint: "https://store.central/gen"
+  provider: webdav
   mode: bidirectional
-  conflict_resolution: policy
-  policy: { orders: append_only, order_lines: append_only, menu_items: server_wins }
-  outbox: true
+  schedule: "*/10 * * * *"
 
-search: { enabled: true, sources: [menu_items] }
+search: { enabled: true, sources: [expenses] }
 
 source:
   language: ps
   mode: aot
   entry: main
   inline: |
-    from "lib:gen-container" import container
-    from "lib:gen-session" import session
-    from "lib:gen-sheet" import sheet
-    from "lib:cppux-uxdom" import ux
-    from "lib:cppux-display" import display
-    from "lib:cppux-audio" import audio
-    from "lib:cppux-haptic" import haptic
+    # Auto-imported: container, session, sheet, ux, display
 
     strategy:
-        memory: { cache_rows: 30000, eviction: lfu }
-        dirs: { write: ["$STATE/@NAME@"] }
-        api: [container.query, container.uuid, container.read_menu_items, container.read_settings,
-              container.read_orders, container.write_orders, container.write_order_lines,
-              container.write_payments, container.execute, container.refresh,
-              sheet.cell, sheet.recalc, session.get, session.set, display.publish,
-              audio.cue, haptic.pulse]
-        preload: [menu_items, settings]
-
-    sound:
-        cue tap { source: "asset://ui/tap.wav", gain: 0.5 }
-        cue add { source: "asset://ui/add.wav", gain: 0.6 }
-        cue void { source: "asset://ui/void.wav", gain: 0.55 }
-        cue paid { source: "asset://ui/paid.wav", gain: 0.75 }
-        cue error { source: "asset://ui/error.wav", gain: 0.8 }
-
-    haptic:
-        pulse select { intensity: 0.25, duration_ms: 35 }
-        pulse paid { intensity: 0.6, duration_ms: 120, pattern: [1,0,1] }
-        pulse reject { intensity: 0.8, duration_ms: 200 }
+        memory: { cache_rows: 20000, eviction: lru }
+        api: [container.query, container.uuid, container.write_expenses,
+              container.read_categories, container.execute, container.refresh,
+              sheet.cell, sheet.recalc, session.get, session.set, display.publish]
+        preload: [categories]
 
     app:
-        window: { title: "QuickBite POS", width: 1080, height: 1920, resizable: false, theme: dark, accent_color: "#FF6B1A" }
+        window: { title: "Expenses", theme: modern, width: 1280, height: 840 }
         toolbar:
-            style: minimal
-            group order:
-                item new { icon: note_add, action: new_order }
-                item discount { icon: local_offer, action: open_discount, enabled_when: "cart.count > 0" }
-                item pay { icon: payment, action: open_pay, enabled_when: "sheet://Order!B5 > 0" }
+            style: classic
+            group entry:
+                item add { icon: note_add, action: add_entry }
+                item save { icon: save, action: "form:expense.submit" }
+                item report { icon: summarize, action: export_report }
+            group view:
+                item find { icon: search, action: finder.open }
+                item board { icon: tv, action: show_board }
         view:
-            main: product_grid#menu {
-                items: "container://menu_items?filter=available=1&order=sort",
-                image: "container://menu_items/image",
-                label: "container://menu_items/name",
-                price: "container://menu_items/price",
-                columns: 4
+            main: table_view#rows {
+                items: "container://expenses?order=date desc",
+                label: "container://expenses/vendor",
+                columns: [date, vendor, amount]
             }
-            sidebar: cart_view#cart {
-                items: "container://order_lines?filter=order_id=${session://current/order_id}&order=sort",
-                density: condensed,
-                columns: [qty, name, line_total]
+            sidebar: list_view#cats {
+                items: "container://categories",
+                label: "container://categories/name"
             }
-            panel: order_totals#totals {
-                subtotal: "sheet://Order!B2",
-                tax: "sheet://Order!B3",
-                discount: "sheet://Order!B4",
-                due: "sheet://Order!B5"
-            }
-            dialog: payment_panel#pay {
-                amount: "sheet://Order!B5",
-                token: "device://card_reader/terminal/token",
-                tenders: [card, cash]
-            }
-            dialog: receipt_view#receipt { record: "container://orders" }
+            panel: chart_view#chart { series: "sheet://Spend!ByCategory" }
+            dialog: form_view#entry { form: expense }
+            dialog: search_panel#finder { results: "container://expenses" }
+            statusbar: label { text: "sheet://Spend!B2" }
         style:
-            product_grid#menu .price { font-size: 15pt; color: var(--lime); }
-            cart_view#cart { row-height: 28px; font-size: 11.5pt; }
-            order_totals#totals .due { font-size: 26pt; font-weight: 900; color: var(--lime); }
+            table_view#rows .amount { color: var(--accent); font-variant-numeric: tabular-nums; }
+            chart_view#chart { min-height: 220px; }
 
-    form dine_mode:
-        table: orders
-        mode: update
-        key: "session://current/order_id"
+    form expense:
+        table: expenses
+        mode: insert
         fields:
-            mode: { type: radio, options: [dine_in, take_out], required: true }
-
-    flow order:
-        kind: pipeline
-        state_table: orders
-        steps:
-            - { id: mode, form: dine_mode }
-            - { id: browse, component: menu }
-            - { id: pay, component: pay }
-            - { id: receipt, component: receipt, review: true }
-        on_complete: new_order
+            date: { type: date, required: true, default: "today()" }
+            vendor: { type: text, required: true }
+            category: { type: combo, required: true,
+                        source: { query: "SELECT id,name FROM categories" } }
+            amount: { type: money, required: true, min: 0 }
+            receipt: { type: photo, purpose: receipt }
+            notes: { type: memo }
+        validate:
+            - { expr: "=amount > 0", message: "Amount must be positive" }
+        on_commit: after_save
 
     project:
         display hdmi-1:
-            view: order/customer
+            view: spend/board
             interactive: false
-            filter: current_order_only
+            filter: current_month_only
             transform:
-                font: receipt_slab
-                scale: 1.6
+                font: grotesk
+                scale: 1.8
                 weight: 700
-                tracking: 0.04em
-                leading: 1.55
-                gap: 14px
-                palette: cream_ticket
-                accent: "#C2410C"
-                radius: 10px
+                palette: midnight_neon
+                accent: "#35E0F1"
+                gap: 16px
                 uppercase: true
-                thumbnails: false
             layout:
-                header: { text: "YOUR ORDER", badge: "session://order/number" }
+                header: { text: "MONTHLY SPEND" }
                 list:
-                    source: "container://order_lines?filter=order_id=${session://current/order_id}&order=sort"
-                    columns: [qty, name, line_total]
-                    spacing: 14px
-                    rule: dashed
-                    empty: attract
+                    source: "sheet://Spend!ByCategory"
+                    columns: [category, total]
+                    spacing: 16px
                 footer:
-                    left: { text: "THANK YOU · QUICKBITE" }
-                    total: { anchor: bottom-right, label: "TOTAL", bind: "sheet://Order!B5", size: 44pt, weight: 900, color: accent }
-            attract:
-                when: "cart.count = 0"
-                rotate: 3500ms
-                source: "container://menu_items?filter=available=1&order=sort"
-                show: [image, name, price]
-            receipt_state:
-                when: "session://order/status = 'paid'"
-                title: "PAID — THANK YOU"
-                show: [number, total, change]
-                hold: 8s
+                    total: { anchor: bottom-right, label: "TOTAL",
+                             bind: "sheet://Spend!B2", size: 40pt, color: accent }
 
-    on menu.tap(item):
-        haptic.pulse("select")
-        audio.cue("tap")
-        oid = session.get("current/order_id")
-        existing = container.query("SELECT * FROM order_lines WHERE order_id = ${oid} AND item_id = ${item.id}")
-        if existing:
-            line = existing[0]
-            container.write_order_lines(line.id, { qty: line.qty + 1 })
-        else:
-            n = container.query("SELECT * FROM order_lines WHERE order_id = ${oid}")
-            container.write_order_lines(container.uuid(), {
-                order_id: oid, item_id: item.id, name: item.name,
-                unit_price: item.price, tax_class: item.tax_class, qty: 1, sort: len(n) + 1 })
-        audio.cue("add")
-        sheet.recalc("Order")
-        ux.flash("cart")
+    on rows.select(row):
+        session.set("current/expense_id", row.id)
 
-    on cart.inc(line):
-        container.write_order_lines(line.id, { qty: line.qty + 1 })
-        sheet.recalc("Order")
+    on cats.select(row):
+        container.refresh("rows", filter="category_id = " + row.id)
 
-    on cart.dec(line):
-        if line.qty > 1:
-            container.write_order_lines(line.id, { qty: line.qty - 1 })
-        else:
-            container.execute("DELETE FROM order_lines WHERE id = ${line.id}")
-        sheet.recalc("Order")
+    def add_entry():
+        ux.open("entry")
 
-    on cart.void(line):
-        container.execute("DELETE FROM order_lines WHERE id = ${line.id}")
-        audio.cue("void")
-        sheet.recalc("Order")
+    def after_save(rec):
+        sheet.recalc("Spend")
+        display.publish("hdmi-1", view="spend/board")
 
-    def new_order():
-        num = int(container.read_settings("next_number").value)
-        oid = container.uuid()
-        container.write_orders(oid, { number: num, mode: "take_out", status: "open" })
-        container.execute("UPDATE settings SET value = ${str(num + 1)} WHERE key = 'next_number'")
-        session.set("current/order_id", oid)
-        session.set("order/number", num)
-        session.set("order/status", "open")
-        session.set("order/discount_pct", 0.0)
-        session.set("order/discount_flat", 0.0)
-        sheet.recalc("Order")
-        display.publish("hdmi-1", view="order/customer")
+    def show_board():
+        display.publish("hdmi-1", view="spend/board")
 
-    def open_discount():
-        if not ux.authorize("manager", "Apply discount"):
-            audio.cue("error"); haptic.pulse("reject"); return
-        choice = ux.choice("Discount", ["10% staff", "20% promo", "$5 off", "None"])
-        session.set("order/discount_pct", 0.10 if choice == "10% staff" else 0.20 if choice == "20% promo" else 0.0)
-        session.set("order/discount_flat", 5.0 if choice == "$5 off" else 0.0)
-        sheet.recalc("Order")
-
-    def open_pay():
-        if sheet.cell("Order", "B5") <= 0:
-            audio.cue("error"); haptic.pulse("reject"); return
-        ux.open("pay")
-
-    on pay.captured(rec):
-        oid = session.get("current/order_id")
-        total = sheet.cell("Order", "B5")
-        container.write_payments(container.uuid(), {
-            order_id: oid, kind: rec.kind, amount: rec.tendered,
-            change: max(0, rec.tendered - total), token: rec.token })
-        container.write_orders(oid, {
-            status: "paid", subtotal: sheet.cell("Order", "B2"), tax: sheet.cell("Order", "B3"),
-            discount: sheet.cell("Order", "B4"), total: total })
-        session.set("order/status", "paid")
-        audio.cue("paid"); haptic.pulse("paid")
-        ux.print("receipt", device="receipt")
-        display.publish("hdmi-1", view="order/customer")
-        ux.after("8s", new_order)
-
-    on pay.declined(rec):
-        audio.cue("error"); haptic.pulse("reject")
-        ux.flag("pay", "Card declined — try another tender")
+    def export_report():
+        ux.export("publish/monthly")
 
     def main():
-        session.set("pos/tax_rate", float(container.read_settings("tax_rate").value))
-        new_order()
-        display.publish("hdmi-1", view="order/customer")
         ux.run()
 
 build:
   artifacts:
-    - { kind: application_image, target: linux, compiler: gcc, link: static, package: appliance }
+    - { kind: application_image, target: linux, compiler: gcc, link: static }
     - { kind: cppux_backend, host: cppux/v2, serve: gen_webserver }
 ''')
 
 
 # ---------------------------------------------------------------------------
-# 13. CLI commands
+# CLI
 # ---------------------------------------------------------------------------
 
 def _tools(args):
@@ -2375,13 +1993,15 @@ def cmd_lint(args) -> int:
     rc = EXIT_OK
     for d in args.definitions:
         try:
-            _, _, _, _, _, _, diag, _, _ = _pipeline(args, Path(d))
+            _pipeline(args, Path(d))
         except Fail as f:
             print(f"error: {f.msg}", file=sys.stderr)
             rc = f.code
             continue
-        diag.report(args.report)
-        if diag.errors:
+        diag = Diag(strict=getattr(args, "strict", False))
+        _, _, _, _, _, _, diag2, _, _ = _pipeline(args, Path(d))
+        diag2.report(args.report)
+        if diag2.errors:
             rc = EXIT_VALIDATION
     return rc
 
@@ -2396,12 +2016,14 @@ def cmd_grants(args) -> int:
         "render": grants["render"],
         "io": grants["io"],
         "api": grants["sandbox"].get("api", {}),
-        "net": grants["sandbox"].get("net", {}),
-        "dirs": grants["sandbox"].get("dirs", {}),
+        "auto_imports": {alias: mod for mod, alias in AUTO_IMPORT_ALIASES.items()
+                         if mod in {(m[4:] if m.startswith("lib:") else m)
+                                    for m in (grants["sandbox"].get("api") or {}).get("allow", [])}},
         "used_by_ps": {
-            "imports": ps.imports,
+            "explicit_imports": ps.imports,
+            "effective_imports": resolve_auto_imports(grants) | ps.imports,
             "components": [i["ref"] for i in ps.view()],
-            "tables": {t: sorted(c) for t, c in CapabilityCheck(grants, ps, registry, Diag()).run() or {}},
+            "tables": {t: sorted(c) for t, c in CapabilityCheck(grants, ps, registry, Diag()).used_tables.items()},
             "displays": list(ps.projects()),
         },
     }
@@ -2444,6 +2066,9 @@ def cmd_wires(args) -> int:
         print(f"table {t} [{info['access']}]")
         for c in info["columns"]:
             print(f"  {c}")
+    sh = wiring.get("sheet", {})
+    if sh.get("oo_model"):
+        print(f"sheet model={sh['oo_model']} source={sh.get('source')} stream={sh.get('stream')}")
     for disp, w in wiring.get("displays", {}).items():
         print(f"display {disp} -> {w.get('view')}")
         t = w.get("transform", {})
@@ -2511,8 +2136,10 @@ def cmd_schema(args) -> int:
         "devices": [], "render": {"backends": ["vector"], "functions": ["text_run"]},
         "io": {"input": ["keyboard"], "output": {"displays": ["hdmi-0"]}},
         "sandbox": {"profile": "strict", "api": {"allow": ["lib:gen-container"]}},
-        "sheet": {"name": "Model", "ranges": {}, "cells": {}, "recalc": "auto"},
-        "source": {"language": "ps", "mode": "aot", "entry": "main", "inline": "app:\n  window: {}\ndef main():\n  ux.run()\n"},
+        "sheet": {"name": "Model", "model": "AggregateSheet", "source": "items", "stream": True,
+                  "ranges": {}, "cells": {}, "recalc": "auto"},
+        "source": {"language": "ps", "mode": "aot", "entry": "main",
+                   "inline": "app:\n  window: {}\ndef main():\n  ux.run()\n"},
         "build": {"artifacts": [{"kind": "application_image", "target": "linux", "compiler": "gcc"}]},
     }
     if args.section:
@@ -2566,7 +2193,6 @@ def cmd_ps(args) -> int:
 def cmd_migrate(args) -> int:
     diag = Diag()
     spec = load_spec(Path(args.definition), diag)
-    # load_spec already migrated v2→v3 in memory
     dest = Path(args.output)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(yaml.safe_dump(spec, sort_keys=False, allow_unicode=True), encoding="utf-8")
@@ -2576,12 +2202,12 @@ def cmd_migrate(args) -> int:
 
 
 # ---------------------------------------------------------------------------
-# 14. Argument parsing
+# Argument parsing
 # ---------------------------------------------------------------------------
 
 def build_parser():
     p = argparse.ArgumentParser(prog="gen_application.py",
-                                description="Application factory (genapp/v3: YAML grants + .ps program)")
+                                description=f"Application factory ({SCHEMA}: YAML grants + .ps program)")
     p.add_argument("--version", action="version", version=f"gen_application {VERSION} ({SCHEMA})")
     sub = p.add_subparsers(dest="command", required=True)
 
